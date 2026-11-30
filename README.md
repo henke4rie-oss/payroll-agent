@@ -198,4 +198,4 @@ The 129 tests cover the tax calculations (expected values worked out by hand fro
 
 ## AI tools used
 
-I built this with Claude Code (Anthropic), which wrote most of the code. It started as my idea for a basic command-line tax application, which became PayrollZA and then this agent. I directed the work, tested it live against the real model, chose between the trade-offs, and am working through the code so I can explain each part.
+I built this with Claude Code (Anthropic), which wrote most of the code. It started as my idea for a basic command-line tax application, which became PayrollZA and then this agent. I directed the design, tested it live against the real model and chose between the trade-offs. I can walk through how it works and why it's built this way.
