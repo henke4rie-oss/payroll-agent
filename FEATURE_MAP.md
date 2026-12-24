@@ -3,6 +3,7 @@
 <!-- Keep it true: when a feature changes, update its block in the same commit, then run `python scripts/check_feature_map.py`. -->
 <!-- map-ignore: tests/ -->
 <!-- Block keys: does, entry, consts (tunable values), files, flow, tests, status, gotchas. map-ignore only skips coverage; every path here, tests included, is still checked. -->
+**Values:** all constants and settings with readers, copies, tests and UNREAD flags: `TUNABLES.md` (from `scripts/gen_tunables.py`; CI fails if stale). Check it before changing a value.
 
 **What:** LLM payroll assistant ("Penny") for SA small businesses: the model picks one of 3 tools and its arguments; deterministic `Decimal` code (SARS 2026/27 tables) makes every number; every data change needs a human yes and goes to an audit log. Terminal CLI + FastAPI web chat.
 **Stack:** Python 3.10+ (uses `X | None`), `openai` client against Groq's OpenAI-compatible API, Pydantic 2, FastAPI + uvicorn, python-dotenv, pytest. Web page = plain ES module + CSS, no build step.
