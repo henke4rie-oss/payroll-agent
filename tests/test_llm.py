@@ -1,11 +1,12 @@
 import json
 from types import SimpleNamespace
+from typing import Any
 
-from payroll_agent.llm import ModelTurn, ChatLLM, ToolCall, ToolResults, UserMessage
+from payroll_agent.llm import ChatLLM, ModelTurn, ToolCall, ToolResults, UserMessage
 from payroll_agent.schemas import ModelReply
 
 
-def tool(name: str, amount: float) -> dict:
+def tool(name: str, amount: float) -> dict[str, Any]:
     """Return a sample amount."""
     return {"amount": amount}
 
@@ -34,9 +35,11 @@ def test_step_declares_tools_and_preserves_call_ids_for_tool_results():
         function=SimpleNamespace(name="tool", arguments='{"amount": 12.5}'),
     )
     completions = FakeCompletions([response(assistant_message(tool_calls=[tool_call]))])
-    llm = ChatLLM([tool], "system prompt", client=SimpleNamespace(
-        chat=SimpleNamespace(completions=completions)
-    ))
+    llm = ChatLLM(
+        [tool],
+        "system prompt",
+        client=SimpleNamespace(chat=SimpleNamespace(completions=completions)),  # type: ignore[arg-type]  # fake OpenAI client
+    )
 
     turn = llm.step([UserMessage("run the tool")])
 
@@ -51,11 +54,13 @@ def test_step_declares_tools_and_preserves_call_ids_for_tool_results():
         {"role": "user", "content": "run the tool"},
     ]
 
-    next_messages = llm._to_messages([
-        UserMessage("run the tool"),
-        turn,
-        ToolResults([("tool", {"amount": 12.5})], ["call_123"]),
-    ])
+    next_messages = llm._to_messages(
+        [
+            UserMessage("run the tool"),
+            turn,
+            ToolResults([("tool", {"amount": 12.5})], ["call_123"]),
+        ]
+    )
     assert next_messages[-2]["tool_calls"][0]["id"] == "call_123"
     assert next_messages[-1] == {
         "role": "tool",
@@ -66,14 +71,18 @@ def test_step_declares_tools_and_preserves_call_ids_for_tool_results():
 
 def test_structure_validates_final_text_without_an_extra_api_request():
     completions = FakeCompletions([])
-    llm = ChatLLM([], "system prompt", client=SimpleNamespace(
-        chat=SimpleNamespace(completions=completions)
-    ))
+    llm = ChatLLM(
+        [],
+        "system prompt",
+        client=SimpleNamespace(chat=SimpleNamespace(completions=completions)),  # type: ignore[arg-type]  # fake OpenAI client
+    )
 
-    result = llm.structure([
-        UserMessage("How old are you?"),
-        ModelTurn(text="How old are you?"),
-    ])
+    result = llm.structure(
+        [
+            UserMessage("How old are you?"),
+            ModelTurn(text="How old are you?"),
+        ]
+    )
 
     assert result == ModelReply(status="needs_clarification", message="How old are you?")
     assert completions.requests == []

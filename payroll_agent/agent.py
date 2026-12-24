@@ -12,9 +12,10 @@ allowed (the tool list, the step limit, the human approval) and writes the exact
 
 import re
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
-from .llm import ModelTurn, ToolCall, ToolResults, UserMessage
+from .llm import HistoryItem, ModelClient, ModelTurn, ToolCall, ToolResults, UserMessage
 from .schemas import AgentResult
 from .tools import READ_ONLY_TOOLS, Toolbox
 
@@ -50,12 +51,16 @@ GREETING_REPLY = (
 # Signs that one message asks for MORE than one thing ("whats thandis tax AND IF she got 5k more").
 # Then the shortcut below is skipped, so the model can make its next tool call instead of the reply
 # going out after the first answer and silently dropping the rest of the question.
-MORE_TO_DO = re.compile(r"\b(?:and|also|plus|then)\s+(?:if|what|how|who|would|could)\b|\?.+\?", re.IGNORECASE)
+MORE_TO_DO = re.compile(
+    r"\b(?:and|also|plus|then)\s+(?:if|what|how|who|would|could)\b|\?.+\?", re.IGNORECASE
+)
 
 # Names of a figure. "Total payroll" names none, so the model's pick (gross one run, net the next) is replaced
 # by every total, and the reply always reads the same. "Total net pay" or "total paye" stays a single figure.
 FIGURE_WORDS = re.compile(
-    r"\b(?:gross|net|take[- ]?home|paye|tax\w*|uif|sdl|salar\w*|wage\w*|earn\w*|cost\w*)\b", re.IGNORECASE)
+    r"\b(?:gross|net|take[- ]?home|paye|tax\w*|uif|sdl|salar\w*|wage\w*|earn\w*|cost\w*)\b",
+    re.IGNORECASE,
+)
 
 # Words that suggest the user wants to change data, so the change_employee tool must be offered.
 # Hiding it is only a token saving: if this misses, the model says it can't, and approval is enforced in the tool.
@@ -65,7 +70,13 @@ WRITE_INTENT = re.compile(
     re.IGNORECASE,
 )
 
-LABELS = {"gross": "gross pay", "paye": "PAYE", "uif": "UIF", "sdl": "SDL (paid by the employer)", "net": "net pay"}
+LABELS = {
+    "gross": "gross pay",
+    "paye": "PAYE",
+    "uif": "UIF",
+    "sdl": "SDL (paid by the employer)",
+    "net": "net pay",
+}
 PERIOD_PHRASE = {"month": "a month", "year": "a year", "week": "a week, averaged over 52 weeks"}
 SALARY_PHRASE = {"month": "a month", "year": "a year", "week": "a week", "day": "a day"}
 PERIOD_LABEL = {"month": "monthly", "year": "annual", "week": "weekly average (52 weeks per year)"}
@@ -79,25 +90,32 @@ class ApprovalNeeded(Exception):
     def __init__(self, summary: str):
         super().__init__(summary)
         self.summary = summary
-        self.call: Optional[ToolCall] = None
+        self.call: ToolCall | None = None
 
 
 def _with_all_totals(call: ToolCall, question: str, log: Callable[[str], None]) -> ToolCall:
     """A team total with no figure named in the question shows every total, whatever the model picked."""
-    if (call.name == "team_pay" and call.args.get("answer") == "total"
-            and call.args.get("figure", "all") != "all" and not FIGURE_WORDS.search(question)):
+    if (
+        call.name == "team_pay"
+        and call.args.get("answer") == "total"
+        and call.args.get("figure", "all") != "all"
+        and not FIGURE_WORDS.search(question)
+    ):
         log("code: no figure named, so showing every total")
         call.args = {**call.args, "figure": "all"}
     return call
 
 
-def run_tool(toolbox: Toolbox, call: ToolCall) -> dict:
+def run_tool(toolbox: Toolbox, call: ToolCall) -> dict[str, Any]:
     """Run one tool the model asked for. Never crashes: problems go back to the model as an error."""
     function = toolbox.model_tools.get(call.name)
     if function is None:
-        return {"error": f"Unknown tool '{call.name}'. Available tools: {', '.join(toolbox.model_tools)}"}
+        return {
+            "error": f"Unknown tool '{call.name}'. Available tools: {', '.join(toolbox.model_tools)}"
+        }
     try:
-        return function(**call.args)
+        result: dict[str, Any] = function(**call.args)
+        return result
     except ApprovalNeeded as pause:  # a front end that can't wait for a person (a website)
         pause.call = call
         raise
@@ -116,15 +134,18 @@ def apply_approved(toolbox: Toolbox, call: ToolCall) -> AgentResult:
     if status == "declined":
         return AgentResult(
             status="error",
-            message="Nothing was changed: the data is different from when I asked you. Please ask me again.")
+            message="Nothing was changed: the data is different from when I asked you. Please ask me again.",
+        )
     message = _change_reply(call.args, result, toolbox) if call.name == "change_employee" else None
     if message is None:
         return AgentResult(
-            status="error", message=f"I couldn't apply that: {result.get('error', 'unknown problem')}. Nothing was changed.")
+            status="error",
+            message=f"I couldn't apply that: {result.get('error', 'unknown problem')}. Nothing was changed.",
+        )
     return AgentResult(status="approved", message=message, payslip=toolbox.state.last_payslip)
 
 
-def _tools_for(question: str, conversation_history: Optional[list]) -> Optional[list[str]]:
+def _tools_for(question: str, conversation_history: list[HistoryItem] | None) -> list[str] | None:
     """Offer the write tool only when this or the previous user message sounds like a change."""
     previous = [m.text for m in (conversation_history or []) if isinstance(m, UserMessage)][-1:]
     if any(WRITE_INTENT.search(text) for text in (question, *previous)):
@@ -137,9 +158,11 @@ _RAND = re.compile(r"R\s?(\d{1,3}(?:[ \u00a0\u202f,]\d{3})+|\d+)(\.\d{1,2})?(?!\
 
 def tidy_money(text: str) -> str:
     """Write every rand amount in the model's words the same way: R3 381.00 / R3\u202f381 -> R3,381.00 / R3,381."""
-    def fix(match: re.Match) -> str:
+
+    def fix(match: re.Match[str]) -> str:
         digits = re.sub(r"[ \u00a0\u202f,]", "", match.group(1))
         return f"R{int(digits):,}{match.group(2) or ''}"
+
     return _RAND.sub(fix, text)
 
 
@@ -161,27 +184,34 @@ def _capitalise(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def _period_phrase(result: dict) -> str:
+def _period_phrase(result: dict[str, Any]) -> str:
     if result["period"] == "day":
         return f"per paid workday, at {result['days_per_week']} paid days per week"
     return PERIOD_PHRASE[result["period"]]
 
 
-def _full_employee_reply(result: dict) -> str:
+def _full_employee_reply(result: dict[str, Any]) -> str:
     name = result.get("name")
     who = f"{name} at age {result['age']}" if name else f"age {result['age']}"
     note = " (what-if, nothing was changed)" if name and result.get("what_if") else ""
     if result["period"] == "month":
-        return (f"For {who} on {_money(result['gross'])} gross per month{note}: PAYE {_money(result['paye'])}, "
-                f"UIF {_money(result['uif'])}, net pay {_money(result['net'])}.")
-    label = (f"per paid workday ({result['days_per_week']} paid days per week)"
-             if result["period"] == "day" else PERIOD_LABEL[result["period"]])
-    return (f"For {who}, estimated {label} gross pay is {_money(result['gross'])}, "
-            f"PAYE is {_money(result['paye'])}, employee UIF is {_money(result['uif'])} "
-            f"and net pay is {_money(result['net'])}{note}.")
+        return (
+            f"For {who} on {_money(result['gross'])} gross per month{note}: PAYE {_money(result['paye'])}, "
+            f"UIF {_money(result['uif'])}, net pay {_money(result['net'])}."
+        )
+    label = (
+        f"per paid workday ({result['days_per_week']} paid days per week)"
+        if result["period"] == "day"
+        else PERIOD_LABEL[result["period"]]
+    )
+    return (
+        f"For {who}, estimated {label} gross pay is {_money(result['gross'])}, "
+        f"PAYE is {_money(result['paye'])}, employee UIF is {_money(result['uif'])} "
+        f"and net pay is {_money(result['net'])}{note}."
+    )
 
 
-def _employee_reply(result: dict) -> str:
+def _employee_reply(result: dict[str, Any]) -> str:
     name = result.get("name")
     fields = result["fields"]
     if fields == ["age"] and name:
@@ -202,7 +232,9 @@ def _employee_reply(result: dict) -> str:
     if result.get("age_override"):
         context.append(f"at age {result['age']}")
     if "salary" in result:
-        context.append(f"on {_money(result['salary'])} gross {SALARY_PHRASE[result['salary_period']]}")
+        context.append(
+            f"on {_money(result['salary'])} gross {SALARY_PHRASE[result['salary_period']]}"
+        )
     prefix = _capitalise(" ".join(context)) + ", " if context else ""
     note = " (nothing was changed)" if what_if else ""
     return f"{prefix}{name}'s {body} {phrase}{note}."
@@ -220,31 +252,37 @@ def _ranking_reply(names: list[str], figure: str, value: float, highest: bool) -
     if figure == "net":
         return f"{who} {'take' if many else 'takes'} home the {extreme}: {amount} a month."
     if figure == "sdl":
-        return (f"{who} {'have' if many else 'has'} the {'highest' if highest else 'lowest'} "
-                f"{LABELS[figure]}: {amount} a month.")
+        return (
+            f"{who} {'have' if many else 'has'} the {'highest' if highest else 'lowest'} "
+            f"{LABELS[figure]}: {amount} a month."
+        )
     return f"{who} {'pay' if many else 'pays'} the {extreme} {LABELS[figure]}: {amount} a month."
 
 
-def _team_reply(result: dict) -> Optional[str]:
+def _team_reply(result: dict[str, Any]) -> str | None:
     answer = result["answer"]
     if answer == "count":
         count = result["count"]
         return f"There {'is' if count == 1 else 'are'} {count} employee{'' if count == 1 else 's'}."
     if answer in ("highest", "lowest"):
-        return _ranking_reply(result["names"], result["figure"], result["value"], answer == "highest")
+        return _ranking_reply(
+            result["names"], result["figure"], result["value"], answer == "highest"
+        )
     if answer == "total":
         totals, count = result["totals"], result["count"]
         people = f"{count} employee{'' if count == 1 else 's'}"
         if result["figure"] == "all":
-            return (f"Monthly payroll for {people}: gross {_money(totals['gross'])}, PAYE {_money(totals['paye'])}, "
-                    f"employee UIF {_money(totals['uif'])} and net pay {_money(totals['net'])}. "
-                    f"The employer also pays SDL of {_money(totals.get('sdl', 0))}.")
+            return (
+                f"Monthly payroll for {people}: gross {_money(totals['gross'])}, PAYE {_money(totals['paye'])}, "
+                f"employee UIF {_money(totals['uif'])} and net pay {_money(totals['net'])}. "
+                f"The employer also pays SDL of {_money(totals.get('sdl', 0))}."
+            )
         figure = result["figure"]
         return f"For {people}, total monthly {LABELS[figure]} is {_money(totals[figure])}."
     return None  # "list": the model reads the data itself (filters, "list everyone")
 
 
-def _format_reply(tool_name: str, args: dict, result: dict) -> Optional[str]:
+def _format_reply(tool_name: str, args: dict[str, Any], result: dict[str, Any]) -> str | None:
     """Put a read-only tool result into words without another model call. None = let the model answer.
     This looks only at what the model asked for (the tool arguments) and what the tool returned."""
     if "error" in result:
@@ -256,7 +294,7 @@ def _format_reply(tool_name: str, args: dict, result: dict) -> Optional[str]:
     return None
 
 
-def _change_reply(args: dict, result: dict, toolbox: Toolbox) -> Optional[str]:
+def _change_reply(args: dict[str, Any], result: dict[str, Any], toolbox: Toolbox) -> str | None:
     """Words for an approved or declined change, written by code. None = let the model answer (errors)."""
     status = result.get("status")
     if status == "declined":
@@ -269,7 +307,9 @@ def _change_reply(args: dict, result: dict, toolbox: Toolbox) -> Optional[str]:
     if action == "update":
         old, new = result["old_value"], result["new_value"]
         if result["field"] == "gross_monthly":
-            return f"Updated {result['employee']}'s salary from {_money(old)} to {_money(new)}.{net}"
+            return (
+                f"Updated {result['employee']}'s salary from {_money(old)} to {_money(new)}.{net}"
+            )
         notes = []
         if old < 65 <= new:
             notes.append("age 65+ adds the secondary rebate")
@@ -290,36 +330,38 @@ def _change_reply(args: dict, result: dict, toolbox: Toolbox) -> Optional[str]:
 
 
 def _remember_conversation(
-    conversation_history: Optional[list],
+    conversation_history: list[HistoryItem] | None,
     question: str,
     answer: str,
 ) -> None:
     if conversation_history is not None:
-        conversation_history.extend((
-            UserMessage(question),
-            ModelTurn(text=answer, raw={"role": "assistant", "content": answer}),
-        ))
+        conversation_history.extend(
+            (
+                UserMessage(question),
+                ModelTurn(text=answer, raw={"role": "assistant", "content": answer}),
+            )
+        )
         del conversation_history[:-MAX_CONVERSATION_MESSAGES]
 
 
-def remember(conversation_history: Optional[list], question: str, answer: str) -> None:
+def remember(conversation_history: list[HistoryItem] | None, question: str, answer: str) -> None:
     """Public wrapper: front ends use it to record an exchange that finished outside run_agent."""
     _remember_conversation(conversation_history, question, answer)
 
 
 def run_agent(
     question: str,
-    llm,
+    llm: ModelClient,
     toolbox: Toolbox,
     log: Callable[[str], None] = lambda message: None,
-    conversation_history: Optional[list] = None,
+    conversation_history: list[HistoryItem] | None = None,
 ) -> AgentResult:
     toolbox.state.reset()
     if GREETING.match(question):
         log("greeting: answered by code, no model call")
         _remember_conversation(conversation_history, question, GREETING_REPLY)
         return AgentResult(status="answered", message=GREETING_REPLY)
-    history: list = list(conversation_history or [])
+    history: list[HistoryItem] = list(conversation_history or [])
     history.append(UserMessage(question))
 
     tool_names = _tools_for(question, conversation_history)
@@ -330,8 +372,10 @@ def run_agent(
     tokens_in = tokens_out = 0
 
     def log_timing() -> None:
-        log(f"timing: {model_calls} model calls took {model_seconds:.3f}s, tools took {tool_seconds:.3f}s, "
-            f"tokens in={tokens_in} out={tokens_out}")
+        log(
+            f"timing: {model_calls} model calls took {model_seconds:.3f}s, tools took {tool_seconds:.3f}s, "
+            f"tokens in={tokens_in} out={tokens_out}"
+        )
 
     for step in range(1, MAX_STEPS + 1):
         log(f"step {step}: asking the model...")
@@ -373,29 +417,41 @@ def run_agent(
                     _remember_conversation(conversation_history, question, message)
                     declined = result.get("status") == "declined"
                     return AgentResult(
-                        status=toolbox.state.last_approval or "answered", message=message,
-                        payslip=None if declined else toolbox.state.last_payslip)
+                        status=toolbox.state.last_approval or "answered",
+                        message=message,
+                        payslip=None if declined else toolbox.state.last_payslip,
+                    )
             elif not asks_for_more:
                 message = _format_reply(name, call.args, result)
                 if message is not None:
                     log_timing()
                     _remember_conversation(conversation_history, question, message)
-                    return AgentResult(status="answered", message=message, payslip=toolbox.state.last_payslip)
+                    return AgentResult(
+                        status="answered", message=message, payslip=toolbox.state.last_payslip
+                    )
     else:
         log_timing()
-        return AgentResult(status="error", message=f"Stopped after {MAX_STEPS} steps without a final answer.")
+        return AgentResult(
+            status="error", message=f"Stopped after {MAX_STEPS} steps without a final answer."
+        )
 
     log_timing()
 
     reply = llm.structure(history)
     message = reply.message
     if toolbox.state.last_rows is not None:
-        message = drop_markdown_tables(message) or "Here are the figures."  # the code-built table replaces it
+        message = (
+            drop_markdown_tables(message) or "Here are the figures."
+        )  # the code-built table replaces it
     reply.message = tidy_money(message)  # the model writes the words; code fixes how amounts look
 
     # Code, not the model, decides these two facts: whether a human approved, and the numbers.
     status = toolbox.state.last_approval or reply.status
     _remember_conversation(conversation_history, question, reply.message)
 
-    return AgentResult(status=status, message=reply.message, payslip=toolbox.state.last_payslip,
-                       table=toolbox.state.last_rows)
+    return AgentResult(
+        status=status,
+        message=reply.message,
+        payslip=toolbox.state.last_payslip,
+        table=toolbox.state.last_rows,
+    )

@@ -25,8 +25,12 @@ def setup(tmp_path, approve=True, prompts=None):
             prompts.append(text)
         return approve
 
-    toolbox = build_toolbox(ask_human=ask_human, employees_path=employees,
-                            approved_path=tmp_path / "approved.json", audit_path=audit)
+    toolbox = build_toolbox(
+        ask_human=ask_human,
+        employees_path=employees,
+        approved_path=tmp_path / "approved.json",
+        audit_path=audit,
+    )
     return toolbox, employees, audit
 
 
@@ -36,19 +40,23 @@ def saved(employees):
 
 # ---------- typos ----------
 
+
 def test_typo_in_name_suggests_the_close_match(tmp_path):
     toolbox, _, _ = setup(tmp_path)
     result = toolbox.functions["lookup_employee"]("Thandy Nkosi")
-    assert "error" in result and "Thandi Nkosi" in result["error"]
+    assert "error" in result
+    assert "Thandi Nkosi" in result["error"]
 
 
 def test_typo_never_changes_anything(tmp_path):
     toolbox, employees, audit = setup(tmp_path)
     assert "error" in toolbox.functions["update_employee"]("Thandy Nkosi", "age", 66)
-    assert saved(employees) == EMPLOYEES and not audit.exists()
+    assert saved(employees) == EMPLOYEES
+    assert not audit.exists()
 
 
 # ---------- rename ----------
+
 
 def test_rename_fixes_a_typo_and_logs_it(tmp_path):
     toolbox, employees, audit = setup(tmp_path)
@@ -57,7 +65,8 @@ def test_rename_fixes_a_typo_and_logs_it(tmp_path):
     assert result["status"] == "approved"
     assert "Thandi Nkosie" in [p["name"] for p in saved(employees)]
     log = json.loads(audit.read_text())
-    assert log[0]["old_name"] == "Thandi Nkosi" and log[0]["new_name"] == "Thandi Nkosie"
+    assert log[0]["old_name"] == "Thandi Nkosi"
+    assert log[0]["new_name"] == "Thandi Nkosie"
 
 
 def test_rename_needs_the_full_name(tmp_path):
@@ -68,7 +77,9 @@ def test_rename_needs_the_full_name(tmp_path):
 
 def test_rename_cannot_collide_with_another_employee(tmp_path):
     toolbox, employees, _ = setup(tmp_path)
-    result = toolbox.functions["rename_employee"]("Sipho Khumalo", "sipho dlamini")  # different case
+    result = toolbox.functions["rename_employee"](
+        "Sipho Khumalo", "sipho dlamini"
+    )  # different case
     assert "error" in result
     assert saved(employees) == EMPLOYEES
 
@@ -82,8 +93,12 @@ def test_rename_rejects_bad_names(tmp_path):
 
 def test_rename_declined_changes_nothing(tmp_path):
     toolbox, employees, audit = setup(tmp_path, approve=False)
-    assert toolbox.functions["rename_employee"]("Thandi Nkosi", "Thandi Nkosie")["status"] == "declined"
-    assert saved(employees) == EMPLOYEES and not audit.exists()
+    assert (
+        toolbox.functions["rename_employee"]("Thandi Nkosi", "Thandi Nkosie")["status"]
+        == "declined"
+    )
+    assert saved(employees) == EMPLOYEES
+    assert not audit.exists()
 
 
 def test_rename_allows_apostrophes_hyphens_and_accents(tmp_path):
@@ -96,22 +111,28 @@ def test_rename_allows_apostrophes_hyphens_and_accents(tmp_path):
 
 # ---------- add ----------
 
+
 def test_add_employee_saves_and_logs(tmp_path):
     toolbox, employees, audit = setup(tmp_path)
     result = toolbox.functions["add_employee"]("Zanele Mkhize", 35, 30000)
 
     assert result["status"] == "approved"
-    assert saved(employees)[-1] == {"name": "Zanele Mkhize", "age": 35, "gross_monthly": 30000.0, "sdl_exempt": False}
+    assert saved(employees)[-1] == {
+        "name": "Zanele Mkhize",
+        "age": 35,
+        "gross_monthly": 30000.0,
+        "sdl_exempt": False,
+    }
     assert json.loads(audit.read_text())[0]["action"] == "add"
 
 
 def test_add_rejects_duplicates_bad_names_and_bad_values(tmp_path):
     toolbox, employees, _ = setup(tmp_path)
     add = toolbox.functions["add_employee"]
-    assert "error" in add("thandi nkosi", 30, 20000)   # duplicate, different case
+    assert "error" in add("thandi nkosi", 30, 20000)  # duplicate, different case
     assert "error" in add("", 30, 20000)
-    assert "error" in add("Zanele", 12, 20000)         # engine rejects age under 16
-    assert "error" in add("Zanele", 30.5, 20000)       # age must be whole
+    assert "error" in add("Zanele", 12, 20000)  # engine rejects age under 16
+    assert "error" in add("Zanele", 30.5, 20000)  # age must be whole
     assert "error" in add("Zanele", 30, 0)
     assert "error" in add("Zanele", 30, -5)
     assert saved(employees) == EMPLOYEES
@@ -130,6 +151,7 @@ def test_added_employee_can_then_be_found(tmp_path):
 
 
 # ---------- remove ----------
+
 
 def test_remove_needs_full_name_and_keeps_a_copy_in_the_log(tmp_path):
     toolbox, employees, audit = setup(tmp_path)
@@ -156,17 +178,25 @@ def test_remove_unknown_name_removes_nobody(tmp_path):
 
 # ---------- whole-company questions ----------
 
+
 def test_list_employees(tmp_path):
     toolbox, _, _ = setup(tmp_path)
     result = toolbox.functions["list_employees"]()
     assert result["count"] == 3
-    assert {e["name"] for e in result["employees"]} == {"Thandi Nkosi", "Sipho Dlamini", "Sipho Khumalo"}
+    assert {e["name"] for e in result["employees"]} == {
+        "Thandi Nkosi",
+        "Sipho Dlamini",
+        "Sipho Khumalo",
+    }
 
 
 def test_payroll_summary_equals_the_sum_of_individual_payslips(tmp_path):
     toolbox, _, _ = setup(tmp_path)
     summary = toolbox.functions["payroll_summary"]()
-    slips = [toolbox.functions["calculate_payslip"](p["gross_monthly"], p["age"], False) for p in EMPLOYEES]
+    slips = [
+        toolbox.functions["calculate_payslip"](p["gross_monthly"], p["age"], False)
+        for p in EMPLOYEES
+    ]
 
     assert summary["employee_count"] == 3
     assert summary["total_gross"] == 85500.0
@@ -185,16 +215,20 @@ def test_explain_payslip_shows_the_age_rebate_effect(tmp_path):
     young = toolbox.functions["explain_payslip"](25000, 30, False)
     older = toolbox.functions["explain_payslip"](25000, 66, False)
 
-    assert young["total_rebates"] == 17820.0 and young["secondary_rebate"] == 0.0
-    assert older["total_rebates"] == 27585.0 and older["secondary_rebate"] == 9765.0
+    assert young["total_rebates"] == 17820.0
+    assert young["secondary_rebate"] == 0.0
+    assert older["total_rebates"] == 27585.0
+    assert older["secondary_rebate"] == 9765.0
     assert older["monthly_paye"] == 2567.25
     assert "error" in toolbox.functions["explain_payslip"](25000, 5, False)
 
 
 # ---------- through the agent ----------
 
+
 def test_agent_typo_flow_asks_instead_of_guessing(tmp_path):
     from payroll_agent.schemas import ModelReply
+
     toolbox, employees, _ = setup(tmp_path)
     llm = FakeLLM(
         [call("change_employee", action="update", name="Thandy Nkosi", age=66), final()],
@@ -208,10 +242,12 @@ def test_agent_typo_flow_asks_instead_of_guessing(tmp_path):
 
 def test_agent_rename_then_lookup_uses_the_new_name(tmp_path):
     toolbox, _, _ = setup(tmp_path)
-    llm = FakeLLM([
-        call("change_employee", action="rename", name="Thandi Nkosi", new_name="Thandi Nkosie"),
-        call("employee_pay", name="Thandi Nkosie"),
-        final(),
-    ])
+    llm = FakeLLM(
+        [
+            call("change_employee", action="rename", name="Thandi Nkosi", new_name="Thandi Nkosie"),
+            call("employee_pay", name="Thandi Nkosie"),
+            final(),
+        ]
+    )
     result = run_agent("Fix the spelling of Thandi Nkosi to Thandi Nkosie", llm, toolbox)
     assert result.status == "approved"

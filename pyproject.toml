@@ -1,0 +1,39 @@
+# Strict types and lint for payroll-agent. scripts/check.sh runs all of it; CI runs check.sh.
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "PIE", "RUF", "DTZ", "S", "PT"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S311"]
+# Evals assert on model output like tests do.
+"evals/**" = ["S101", "S311"]
+# Model-facing text: tool docstrings (sent via inspect.getdoc) and the system prompt. Reflowing them
+# changes what the model reads, so their long lines stay as tuned by the evals.
+"payroll_agent/tools.py" = ["E501"]
+"payroll_agent/agent.py" = ["E501"]
+# Dev tool copied from the playbook: it shells out to `git` on PATH on purpose.
+"scripts/check_feature_map.py" = ["S607"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["payroll_agent", "web", "evals", "tests", "scripts", "main.py"]
+exclude = ["^\\.venv/", "^build/", "^dist/"]
+strict = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false

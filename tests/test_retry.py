@@ -1,5 +1,6 @@
 """Tests for the retry logic. No network: we fake the API call and the sleeping."""
 
+import httpx2  # openai 3.x builds its errors on httpx2
 import pytest
 
 from payroll_agent.llm import MAX_ATTEMPTS, with_retry
@@ -30,7 +31,7 @@ def flaky(failures, code):
 
 def test_rate_limit_is_retried_with_growing_waits():
     call, state = flaky(2, 429)
-    waits = []
+    waits: list[float] = []
     assert with_retry(call, sleep=waits.append) == "ok"
     assert state["calls"] == 3
     assert waits == [2, 4]
@@ -52,7 +53,7 @@ def test_bad_key_or_bad_request_is_not_retried():
 
 
 def test_success_first_time_never_sleeps():
-    waits = []
+    waits: list[float] = []
     assert with_retry(lambda: "ok", sleep=waits.append) == "ok"
     assert waits == []
 
@@ -65,10 +66,10 @@ def test_timeouts_and_connection_errors_are_retried():
     def make_call():
         state["calls"] += 1
         if state["calls"] == 1:
-            raise APITimeoutError(request=object())
+            raise APITimeoutError(request=httpx2.Request("POST", "https://api.example.test"))
         return "ok"
 
-    waits = []
+    waits: list[float] = []
     assert with_retry(make_call, sleep=waits.append) == "ok"
     assert state["calls"] == 2
     assert waits == [2]
@@ -76,14 +77,14 @@ def test_timeouts_and_connection_errors_are_retried():
 
 def test_quota_exhaustion_is_not_retried():
     error = APIError(429)
-    error.body = {"error": {"code": "insufficient_quota", "message": "quota exceeded"}}
+    error.body = {"error": {"code": "insufficient_quota", "message": "quota exceeded"}}  # type: ignore[attr-defined]  # fake SDK error
     calls = {"count": 0}
 
     def fail_with_quota():
         calls["count"] += 1
         raise error
 
-    waits = []
+    waits: list[float] = []
     with pytest.raises(APIError):
         with_retry(fail_with_quota, sleep=waits.append)
 

@@ -2,8 +2,10 @@ import inspect
 import json
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal, Optional, get_args, get_origin
+from types import UnionType
+from typing import Any, Literal, Protocol, TypeAlias, TypeVar, Union, get_args, get_origin
 
 from openai import APIConnectionError, OpenAI
 
@@ -16,11 +18,14 @@ DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_MODEL = "openai/gpt-oss-20b"
 
 
+T = TypeVar("T")
+
+
 def with_retry(
-    make_call: Callable,
+    make_call: Callable[[], T],
     sleep: Callable[[float], None] = time.sleep,
-    on_retry: Optional[Callable[[str], None]] = None,
-):
+    on_retry: Callable[[str], None] | None = None,
+) -> T:
     """Run make_call(). On temporary API error, back off and retry."""
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -38,7 +43,7 @@ def with_retry(
                 for marker in ("insufficient_quota", "quota exceeded", "daily limit")
             ):
                 raise
-            delay = 2 ** attempt
+            delay = 2**attempt
             if on_retry is not None:
                 reason = type(err).__name__ if network_error else f"HTTP {status_code}"
                 on_retry(
@@ -46,6 +51,7 @@ def with_retry(
                     f"retrying in {delay}s ({attempt + 1}/{MAX_ATTEMPTS})."
                 )
             sleep(delay)
+    raise RuntimeError("MAX_ATTEMPTS must be at least 1")
 
 
 @dataclass
@@ -57,7 +63,7 @@ class UserMessage:
 class ToolCall:
     name: str
     args: dict[str, Any]
-    id: Optional[str] = None
+    id: str | None = None
 
 
 @dataclass
@@ -65,33 +71,59 @@ class ModelTurn:
     text: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     raw: Any = None
-    usage: Optional[tuple[int, int]] = None  # (prompt_tokens, completion_tokens)
+    usage: tuple[int, int] | None = None  # (prompt_tokens, completion_tokens)
 
 
 @dataclass
 class ToolResults:
-    results: list[tuple[str, dict]]
+    results: list[tuple[str, dict[str, Any]]]
     call_ids: list[str] = field(default_factory=list)
 
 
-def _function_schema(function: Callable) -> dict[str, Any]:
+# One entry of a conversation as the agent keeps it (model-neutral).
+HistoryItem: TypeAlias = UserMessage | ModelTurn | ToolResults
+
+
+class ModelClient(Protocol):
+    """What the agent needs from a model: ChatLLM here, a fake in tests."""
+
+    def step(
+        self, history: list[HistoryItem], tool_names: list[str] | None = None
+    ) -> ModelTurn: ...
+
+    def structure(self, history: list[HistoryItem]) -> ModelReply: ...
+
+
+def _without_none(annotation: Any) -> Any:
+    """`X | None` -> X: an optional tool parameter gets the same schema as X (None = not given)."""
+    if get_origin(annotation) in (Union, UnionType):
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        if len(args) == 1:
+            return args[0]
+    return annotation
+
+
+def _function_schema(function: Callable[..., Any]) -> dict[str, Any]:
     """Build the OpenAI function schema from a toolbox function's signature."""
     properties: dict[str, dict[str, Any]] = {}
     required = []
-    type_names = {str: "string", int: "integer",
-                  float: "number", bool: "boolean"}
+    type_names = {str: "string", int: "integer", float: "number", bool: "boolean"}
     for name, parameter in inspect.signature(function).parameters.items():
-        parameter_type = parameter.annotation
+        parameter_type = _without_none(parameter.annotation)
         if get_origin(parameter_type) is Literal:
             properties[name] = {"type": "string", "enum": list(get_args(parameter_type))}
-        elif get_origin(parameter_type) is list and get_origin(get_args(parameter_type)[0]) is Literal:
-            properties[name] = {"type": "array",
-                                "items": {"type": "string", "enum": list(get_args(get_args(parameter_type)[0]))}}
+        elif (
+            get_origin(parameter_type) is list
+            and get_origin(get_args(parameter_type)[0]) is Literal
+        ):
+            properties[name] = {
+                "type": "array",
+                "items": {"type": "string", "enum": list(get_args(get_args(parameter_type)[0]))},
+            }
         elif parameter_type in type_names:
             properties[name] = {"type": type_names[parameter_type]}
         else:
-            raise TypeError(
-                f"Unsupported type for tool parameter {name!r}: {parameter_type!r}")
+            raise TypeError(f"Unsupported type for tool parameter {name!r}: {parameter_type!r}")
         if parameter.default is inspect.Parameter.empty:
             required.append(name)
 
@@ -113,32 +145,35 @@ def _function_schema(function: Callable) -> dict[str, Any]:
 class ChatLLM:
     def __init__(
         self,
-        tools: list[Callable],
+        tools: list[Callable[..., Any]],
         system_instruction: str,
         model: str = DEFAULT_MODEL,
-        client: Optional[OpenAI] = None,
+        client: OpenAI | None = None,
         log: Callable[[str], None] = lambda message: None,
     ):
         api_key = os.environ.get("LLM_API_KEY")
         if client is None and not api_key:
             raise ValueError("Missing LLM_API_KEY.")
-        self.client = client if client is not None else OpenAI(
-            base_url=os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL,
-            api_key=api_key,
-            max_retries=0,
-            # The SDK default is 600s, so a stalled request on a shared free tier hangs for minutes.
-            timeout=float(os.environ.get("LLM_TIMEOUT", DEFAULT_TIMEOUT_SECONDS)),
+        self.client = (
+            client
+            if client is not None
+            else OpenAI(
+                base_url=os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL,
+                api_key=api_key,
+                max_retries=0,
+                # The SDK default is 600s, so a stalled request on a shared free tier hangs for
+                # minutes.
+                timeout=float(os.environ.get("LLM_TIMEOUT", DEFAULT_TIMEOUT_SECONDS)),
+            )
         )
         self.model = model
         self.system_instruction = system_instruction
         self.tools = {function.__name__: _function_schema(function) for function in tools}
         self.log = log
 
-    def _to_messages(self, history: list) -> list[dict[str, Any]]:
+    def _to_messages(self, history: list[HistoryItem]) -> list[dict[str, Any]]:
         """Convert neutral history into OpenAI-compatible message format."""
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.system_instruction}
-        ]
+        messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_instruction}]
         for item in history:
             if isinstance(item, UserMessage):
                 messages.append({"role": "user", "content": item.text})
@@ -147,16 +182,19 @@ class ChatLLM:
                     messages.append(item.raw)
             elif isinstance(item, ToolResults):
                 for index, (name, result) in enumerate(item.results):
-                    call_id = item.call_ids[index] if index < len(
-                        item.call_ids) else name
-                    messages.append({
-                        "role": "tool",
-                        "tool_call_id": call_id,
-                        "content": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
-                    })
+                    call_id = item.call_ids[index] if index < len(item.call_ids) else name
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps(
+                                result, ensure_ascii=False, separators=(",", ":")
+                            ),
+                        }
+                    )
         return messages
 
-    def step(self, history: list, tool_names: Optional[list[str]] = None) -> ModelTurn:
+    def step(self, history: list[HistoryItem], tool_names: list[str] | None = None) -> ModelTurn:
         """One model call. tool_names limits which tool schemas are sent (None = all)."""
         request: dict[str, Any] = {
             "model": self.model,
@@ -165,7 +203,9 @@ class ChatLLM:
             "top_p": 0.7,
             "reasoning_effort": "low",
         }
-        names = list(self.tools) if tool_names is None else [n for n in tool_names if n in self.tools]
+        names = (
+            list(self.tools) if tool_names is None else [n for n in tool_names if n in self.tools]
+        )
         if names:
             request["tools"] = [self.tools[n] for n in names]
             request["tool_choice"] = "auto"
@@ -189,26 +229,27 @@ class ChatLLM:
             for index, tool_call in enumerate(message.tool_calls):
                 call_id = tool_call.id or f"call_{index}"
                 arguments = tool_call.function.arguments
-                args = json.loads(arguments) if isinstance(
-                    arguments, str) else arguments
+                args = json.loads(arguments) if isinstance(arguments, str) else arguments
                 if not isinstance(args, dict):
                     raise ValueError(
-                        f"Tool arguments for {tool_call.function.name!r} must be a JSON object.")
-                calls.append(
-                    ToolCall(name=tool_call.function.name, args=args, id=call_id))
-                raw_calls.append({
-                    "id": call_id,
-                    "type": "function",
-                    "function": {
-                        "name": tool_call.function.name,
-                        "arguments": json.dumps(args, ensure_ascii=False),
-                    },
-                })
+                        f"Tool arguments for {tool_call.function.name!r} must be a JSON object."
+                    )
+                calls.append(ToolCall(name=tool_call.function.name, args=args, id=call_id))
+                raw_calls.append(
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {
+                            "name": tool_call.function.name,
+                            "arguments": json.dumps(args, ensure_ascii=False),
+                        },
+                    }
+                )
             raw["tool_calls"] = raw_calls
 
         return ModelTurn(text=text, tool_calls=calls, raw=raw, usage=token_counts)
 
-    def structure(self, history: list) -> ModelReply:
+    def structure(self, history: list[HistoryItem]) -> ModelReply:
         """Validate the final model text locally without another API request."""
         final_turn = next(
             (item for item in reversed(history) if isinstance(item, ModelTurn)),
@@ -217,5 +258,7 @@ class ChatLLM:
         if final_turn is None or not final_turn.text.strip():
             raise ValueError("The model returned no final answer.")
         message = final_turn.text.strip()
-        status = "needs_clarification" if message.endswith("?") else "answered"
+        status: Literal["answered", "needs_clarification"] = (
+            "needs_clarification" if message.endswith("?") else "answered"
+        )
         return ModelReply(status=status, message=message)

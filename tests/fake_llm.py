@@ -1,11 +1,16 @@
 """A fake model for tests: it plays back scripted turns, so tests need no API key or internet."""
 
+from typing import Any
+
 from payroll_agent.llm import ModelTurn, ToolCall
 from payroll_agent.schemas import ModelReply
 
 
 def call(tool_name: str, /, **args) -> ModelTurn:
-    """A model turn that asks for one tool. (Positional-only so a tool arg called 'name' can't clash.)"""
+    """A model turn that asks for one tool.
+
+    Positional-only so a tool arg called 'name' can't clash.
+    """
     return ModelTurn(text="", tool_calls=[ToolCall(name=tool_name, args=args)])
 
 
@@ -21,7 +26,7 @@ class FakeLLM:
         self.step_calls = 0
         self.step_histories = []
         self.step_tool_names = []
-        self.history_seen_by_structure = None
+        self.history_seen_by_structure: Any = None
 
     def step(self, history, tool_names=None):
         self.step_calls += 1

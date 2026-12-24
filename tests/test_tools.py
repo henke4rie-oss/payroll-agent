@@ -18,7 +18,11 @@ EMPLOYEES = [
 def toolbox(tmp_path):
     employees = tmp_path / "employees.json"
     employees.write_text(json.dumps(EMPLOYEES))
-    return build_toolbox(ask_human=lambda text: True, employees_path=employees, approved_path=tmp_path / "approved.json")
+    return build_toolbox(
+        ask_human=lambda text: True,
+        employees_path=employees,
+        approved_path=tmp_path / "approved.json",
+    )
 
 
 def test_known_payslip_r25000_age_30(toolbox):
@@ -59,7 +63,9 @@ def test_lookup_exact_and_partial_name(toolbox):
 def test_lookup_returns_current_payslip(toolbox):
     result = toolbox.functions["lookup_employee"]("Thandi")
     assert {"paye", "uif_employee", "net_pay"} <= result.keys()
-    assert result["net_pay"] == round(result["gross_monthly"] - result["paye"] - result["uif_employee"], 2)
+    assert result["net_pay"] == round(
+        result["gross_monthly"] - result["paye"] - result["uif_employee"], 2
+    )
 
 
 def test_lookup_unknown_name_is_an_error(toolbox):
@@ -69,7 +75,8 @@ def test_lookup_unknown_name_is_an_error(toolbox):
 def test_lookup_ambiguous_name_lists_candidates(toolbox):
     result = toolbox.functions["lookup_employee"]("Sipho")
     assert "error" in result
-    assert "Sipho Dlamini" in result["error"] and "Sipho Khumalo" in result["error"]
+    assert "Sipho Dlamini" in result["error"]
+    assert "Sipho Khumalo" in result["error"]
 
 
 def test_change_employee_rejects_unclear_requests(toolbox):
@@ -84,6 +91,7 @@ def test_change_employee_rejects_unclear_requests(toolbox):
 
 def test_change_action_is_sent_to_the_model_as_an_enum(toolbox):
     from payroll_agent.llm import _function_schema
+
     schema = _function_schema(toolbox.model_tools["change_employee"])
     action = schema["function"]["parameters"]["properties"]["action"]
     assert action["enum"] == ["approve", "update", "add", "rename", "remove"]
@@ -100,14 +108,23 @@ def test_model_sees_only_the_three_tools(toolbox):
 
 def test_employee_pay_by_name_uses_saved_salary_and_age(toolbox):
     result = toolbox.model_tools["employee_pay"](name="Thandi")
-    assert (result["name"], result["age"], result["gross"], result["paye"], result["uif"],
-            result["net"], result["sdl"]) == ("Thandi Nkosi", 30, 25000, 3381.0, 177.12, 21441.88, 250.0)
-    assert result["period"] == "month" and result["fields"] == []
+    assert (
+        result["name"],
+        result["age"],
+        result["gross"],
+        result["paye"],
+        result["uif"],
+        result["net"],
+        result["sdl"],
+    ) == ("Thandi Nkosi", 30, 25000, 3381.0, 177.12, 21441.88, 250.0)
+    assert result["period"] == "month"
+    assert result["fields"] == []
 
 
 def test_employee_pay_what_if_overrides_only_the_given_value(toolbox):
     result = toolbox.model_tools["employee_pay"](name="Thandi", age=66)
-    assert result["gross"] == 25000 and result["age"] == 66
+    assert result["gross"] == 25000
+    assert result["age"] == 66
     assert result["net"] == 22255.63
     assert result["what_if"] is True
 
@@ -132,13 +149,18 @@ def test_employee_pay_periods_use_the_annual_tax_table(toolbox):
     assert pay(salary=50000, age=27, period="year")["paye"] == 132907.0
     assert pay(salary=600000, age=27, salary_period="year", period="month")["paye"] == 11075.58
     assert pay(salary=10000, age=27, salary_period="week")["paye"] == 2011.87
-    assert pay(salary=1000, age=27, salary_period="day", days_per_week=5, period="month")["paye"] == 2514.33
+    assert (
+        pay(salary=1000, age=27, salary_period="day", days_per_week=5, period="month")["paye"]
+        == 2514.33
+    )
 
 
 def test_a_daily_rate_needs_paid_days_per_week(toolbox):
     pay = toolbox.model_tools["employee_pay"]
     assert "days_per_week" in pay(salary=1000, age=27, salary_period="day")["error"]
-    assert "days_per_week" in pay(salary=1000, age=27, salary_period="day", days_per_week=9)["error"]
+    assert (
+        "days_per_week" in pay(salary=1000, age=27, salary_period="day", days_per_week=9)["error"]
+    )
     assert "error" in pay(salary=5000, age=27, period="day")
 
 
@@ -153,7 +175,8 @@ def test_a_typo_suggests_the_right_names(toolbox):
     pay = toolbox.model_tools["employee_pay"]
     assert "Did you mean: Thandi Nkosi?" in pay(name="Thandy")["error"]
     error = pay(name="Sipo")["error"]
-    assert "Sipho Dlamini" in error and "Sipho Khumalo" in error
+    assert "Sipho Dlamini" in error
+    assert "Sipho Khumalo" in error
 
 
 def test_team_pay_list_has_everyone_with_their_figures(toolbox):
@@ -161,7 +184,8 @@ def test_team_pay_list_has_everyone_with_their_figures(toolbox):
     people = {p["name"]: p for p in result["employees"]}
     assert result["count"] == 3
     assert people["Sipho Dlamini"]["paye"] == 8304.75
-    assert people["Thandi Nkosi"]["net"] == 21441.88 and people["Thandi Nkosi"]["sdl"] == 250.0
+    assert people["Thandi Nkosi"]["net"] == 21441.88
+    assert people["Thandi Nkosi"]["sdl"] == 250.0
 
 
 def test_team_pay_highest_lowest_count_and_totals(toolbox):
@@ -179,7 +203,12 @@ def test_team_pay_highest_lowest_count_and_totals(toolbox):
 
 def test_figures_and_periods_are_sent_to_the_model_as_enums(toolbox):
     from payroll_agent.llm import _function_schema
-    properties = _function_schema(toolbox.model_tools["employee_pay"])["function"]["parameters"]["properties"]
-    assert properties["fields"] == {"type": "array", "items": {
-        "type": "string", "enum": ["gross", "paye", "uif", "sdl", "net", "age"]}}
+
+    properties = _function_schema(toolbox.model_tools["employee_pay"])["function"]["parameters"][
+        "properties"
+    ]
+    assert properties["fields"] == {
+        "type": "array",
+        "items": {"type": "string", "enum": ["gross", "paye", "uif", "sdl", "net", "age"]},
+    }
     assert properties["period"]["enum"] == ["month", "year", "week", "day"]

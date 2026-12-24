@@ -9,6 +9,7 @@ Usage: python scripts/check_feature_map.py [--strict]
 Skip folders with a line in the map:  <!-- map-ignore: tests/ assets/ -->
 Runtime (not in git) paths: write them as `ENV_VAR/sub/` or `~/...` and they are not checked.
 """
+
 from __future__ import annotations
 
 import re
@@ -18,15 +19,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MAP = ROOT / "FEATURE_MAP.md"
-SOURCE_EXT = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".css",
-              ".gd", ".sql", ".sh", ".go", ".rs", ".vue", ".svelte"}
+SOURCE_EXT = {
+    ".py",
+    ".js",
+    ".mjs",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".html",
+    ".css",
+    ".gd",
+    ".sql",
+    ".sh",
+    ".go",
+    ".rs",
+    ".vue",
+    ".svelte",
+}
 TICKS = re.compile(r"`([^`\n]+)`")
 PATHLIKE = re.compile(r"^[\w.@/-]+(/|\.\w{1,5})(::[\w.]+)?$")
 
 
 def tracked() -> list[str]:
-    out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True,
-                         text=True, check=True).stdout
+    out = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
     return [line for line in out.splitlines() if line]
 
 
@@ -67,7 +84,8 @@ def main(argv: list[str]) -> int:
         is_dir = path.endswith("/")
         exists = target.is_dir() if is_dir else (path in fileset or target.is_file())
         if not exists:
-            # bare names like `pace.py` or `config.json` are fine if unique-ish and present somewhere
+            # bare names like `pace.py` or `config.json` are fine if unique-ish and present
+            # somewhere
             if "/" not in path and any(f.endswith("/" + path) or f == path for f in files):
                 paths.add(path)
                 continue
@@ -78,26 +96,34 @@ def main(argv: list[str]) -> int:
         paths.add(path)
         if symbol and not is_dir and not symbol_in(target, symbol):
             broken.append(f"missing symbol: {ref}")
-    ignore = []
+    ignore: list[str] = []
     for m in re.finditer(r"<!--\s*map-ignore:(.*?)-->", text):
         ignore += m.group(1).split()
     dirs = tuple(p for p in paths if p.endswith("/"))
     unmapped = [
-        f for f in files
+        f
+        for f in files
         if Path(f).suffix in SOURCE_EXT
         and not f.startswith(tuple(ignore))
         and f not in paths
         and not f.startswith(dirs)
         and Path(f).name != "__init__.py"
     ]
-    source = [f for f in files if Path(f).suffix in SOURCE_EXT
-              and not f.startswith(tuple(ignore)) and Path(f).name != "__init__.py"]
+    source = [
+        f
+        for f in files
+        if Path(f).suffix in SOURCE_EXT
+        and not f.startswith(tuple(ignore))
+        and Path(f).name != "__init__.py"
+    ]
     for line in broken:
         print("BROKEN", line)
     for f in unmapped:
         print("UNMAPPED", f)
-    print(f"{len(paths)} refs ok, {len(broken)} broken, "
-          f"{len(source) - len(unmapped)}/{len(source)} source files mapped")
+    print(
+        f"{len(paths)} refs ok, {len(broken)} broken, "
+        f"{len(source) - len(unmapped)}/{len(source)} source files mapped"
+    )
     if broken or ("--strict" in argv and unmapped):
         return 1
     return 0

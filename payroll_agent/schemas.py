@@ -5,7 +5,7 @@ Pydantic gives us two things:
 2. A schema we can hand to the model so it must answer in a fixed JSON shape.
 """
 
-from typing import Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -27,8 +27,12 @@ class ModelReply(BaseModel):
     our code attaches the numbers.
     """
 
-    status: Literal["answered", "needs_clarification", "approved", "approval_declined", "error"] = Field(
-        description="answered = question done; needs_clarification = you need more info from the user"
+    status: Literal["answered", "needs_clarification", "approved", "approval_declined", "error"] = (
+        Field(
+            description=(
+                "answered = question done; needs_clarification = you need more info from the user"
+            )
+        )
     )
     message: str = Field(description="Short plain-English reply for the user")
 
@@ -38,5 +42,7 @@ class AgentResult(BaseModel):
 
     status: str
     message: str
-    payslip: Optional[PayslipSummary] = None
-    table: Optional[list[dict]] = None  # everyone's figures from the tools, for a UI to show beside the reply
+    payslip: PayslipSummary | None = None
+    table: list[dict[str, Any]] | None = (
+        None  # everyone's figures from the tools, for a UI to show beside the reply
+    )

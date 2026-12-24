@@ -17,7 +17,10 @@ SID = "test-session-1"
 
 
 def make_client(turns):
-    """A client whose sessions each get a FakeLLM playing `turns`. Returns (client, fake models created)."""
+    """A client whose sessions each get a FakeLLM playing `turns`.
+
+    Returns (client, fake models created).
+    """
     created = []
 
     def factory(toolbox, log):
@@ -29,7 +32,8 @@ def make_client(turns):
 
 
 def session_dir(client, sid=SID) -> Path:
-    return client.app.state.sessions[sid].dir
+    path: Path = client.app.state.sessions[sid].dir
+    return path
 
 
 def chat(client, message="hello", sid=SID):
@@ -37,7 +41,9 @@ def chat(client, message="hello", sid=SID):
 
 
 def decide(client, approval_id, approve, sid=SID):
-    return client.post("/api/approve", json={"session_id": sid, "approval_id": approval_id, "approve": approve})
+    return client.post(
+        "/api/approve", json={"session_id": sid, "approval_id": approval_id, "approve": approve}
+    )
 
 
 CHANGE_AGE = [call("change_employee", action="update", name="Thandi", age=66)]
@@ -49,11 +55,15 @@ def test_read_only_question_is_answered_with_engine_figures():
 
     assert reply["status"] == "answered"
     assert reply["payslip"] is not None
-    assert f"{reply['payslip']['net_pay']:,.2f}" in reply["message"]  # the figure comes from the engine
+    assert (
+        f"{reply['payslip']['net_pay']:,.2f}" in reply["message"]
+    )  # the figure comes from the engine
     assert any("employee_pay" in line for line in reply["trace"])
 
 
-@pytest.mark.parametrize("text", ["Hi Penny", "hello", "Hey penny!", "what can you do?", "Penny, who are you"])
+@pytest.mark.parametrize(
+    "text", ["Hi Penny", "hello", "Hey penny!", "what can you do?", "Penny, who are you"]
+)
 def test_greetings_are_answered_by_code_without_the_model(text):
     client, created = make_client([final("should not be used")])
     reply = chat(client, text).json()
@@ -73,11 +83,13 @@ def test_a_question_that_starts_with_hi_still_goes_to_the_model():
 
 def test_a_two_part_question_is_not_cut_short_after_the_first_answer():
     # "tax now AND IF she got 5k more": the reply must wait for the second tool call
-    client, created = make_client([
-        call("employee_pay", name="Thandi", fields=["paye"]),
-        call("employee_pay", name="Thandi", salary=30000, fields=["paye"]),
-        final("done"),
-    ])
+    client, created = make_client(
+        [
+            call("employee_pay", name="Thandi", fields=["paye"]),
+            call("employee_pay", name="Thandi", salary=30000, fields=["paye"]),
+            final("done"),
+        ]
+    )
     chat(client, "whats thandis tax and if she got paid 5k more what would it be then")
 
     assert created[0].step_calls == 3  # first answer, the what-if, then the final reply
@@ -115,7 +127,8 @@ def test_approve_applies_the_change_without_calling_the_model():
     assert reply["status"] == "approved"
     assert "age from 30 to 66" in reply["message"]
     assert next(p for p in saved if p["name"] == "Thandi Nkosi")["age"] == 66
-    assert audit[-1]["action"] == "update" and audit[-1]["new_value"] == 66
+    assert audit[-1]["action"] == "update"
+    assert audit[-1]["new_value"] == 66
     assert created[0].step_calls == model_calls_before == 1  # approving never calls the model
 
 
@@ -156,7 +169,9 @@ def test_an_approval_can_only_be_used_once():
 
 
 def test_a_new_message_cancels_the_open_approval_card():
-    client, _ = make_client([*CHANGE_AGE, call("employee_pay", name="Sipho Dlamini", fields=["net"])])
+    client, _ = make_client(
+        [*CHANGE_AGE, call("employee_pay", name="Sipho Dlamini", fields=["net"])]
+    )
     card = chat(client, "change thandi's age to 66").json()["approval"]
     chat(client, "actually, what is sipho dlamini's net pay?")
 
@@ -176,14 +191,15 @@ def test_model_service_error_is_reported_and_changes_nothing():
     class Boom(FakeLLM):
         def step(self, history, tool_names=None):
             err = RuntimeError("rate limited")
-            err.status_code = 429
+            err.status_code = 429  # type: ignore[attr-defined]  # fake SDK error
             raise err
 
     client = TestClient(create_app(llm_factory=lambda toolbox, log: Boom([final()])))
     reply = chat(client, "net pay for thandi").json()
 
     assert reply["status"] == "error"
-    assert "HTTP 429" in reply["message"] and "Nothing was changed" in reply["message"]
+    assert "HTTP 429" in reply["message"]
+    assert "Nothing was changed" in reply["message"]
 
 
 def test_sessions_use_their_own_copy_of_the_data():
@@ -208,7 +224,8 @@ def test_pages_and_security_headers():
 
     assert page.status_code == 200
     html = page.text
-    assert "<style" not in html and "style=" not in html  # the CSP forbids inline styles
+    assert "<style" not in html
+    assert "style=" not in html
     assert "<script>" not in html  # and inline scripts: all code lives in /static/app.js
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/styles.css").status_code == 200
@@ -216,16 +233,20 @@ def test_pages_and_security_headers():
     assert client.get("/health").json() == {"status": "ok"}
 
 
-@pytest.mark.parametrize("raw, tidy", [
-    ("PAYE is R3 381.00.", "PAYE is R3,381.00."),
-    ("PAYE is R3\u202f381.00 a month", "PAYE is R3,381.00 a month"),
-    ("R30 000/month and R5 000 more", "R30,000/month and R5,000 more"),
-    ("Gross R1\u00a0250\u00a0000.50", "Gross R1,250,000.50"),
-    ("already R21,441.88 and R0.00", "already R21,441.88 and R0.00"),
-    ("Room 12 and R177.12", "Room 12 and R177.12"),
-])
+@pytest.mark.parametrize(
+    ("raw", "tidy"),
+    [
+        ("PAYE is R3 381.00.", "PAYE is R3,381.00."),
+        ("PAYE is R3\u202f381.00 a month", "PAYE is R3,381.00 a month"),
+        ("R30 000/month and R5 000 more", "R30,000/month and R5,000 more"),
+        ("Gross R1\u00a0250\u00a0000.50", "Gross R1,250,000.50"),
+        ("already R21,441.88 and R0.00", "already R21,441.88 and R0.00"),
+        ("Room 12 and R177.12", "Room 12 and R177.12"),
+    ],
+)
 def test_money_in_the_model_words_is_written_one_way(raw, tidy):
     from payroll_agent.agent import tidy_money
+
     assert tidy_money(raw) == tidy
 
 
@@ -235,16 +256,28 @@ def test_a_table_the_model_writes_is_dropped_when_code_built_one_exists(tmp_path
     from payroll_agent.tools import build_toolbox
 
     employees = tmp_path / "employees.json"
-    employees.write_text(json.dumps([{"name": "Thandi Nkosi", "age": 30, "gross_monthly": 25000, "sdl_exempt": False}]))
-    toolbox = build_toolbox(ask_human=lambda s: False, employees_path=employees,
-                            approved_path=tmp_path / "a.json", audit_path=tmp_path / "l.json")
-    reply = ModelReply(status="answered", message="Here you go:\n| Name | PAYE |\n|---|---|\n| Thandi | 3 381 |\nLet me know.")
+    employees.write_text(
+        json.dumps(
+            [{"name": "Thandi Nkosi", "age": 30, "gross_monthly": 25000, "sdl_exempt": False}]
+        )
+    )
+    toolbox = build_toolbox(
+        ask_human=lambda s: False,
+        employees_path=employees,
+        approved_path=tmp_path / "a.json",
+        audit_path=tmp_path / "l.json",
+    )
+    reply = ModelReply(
+        status="answered",
+        message="Here you go:\n| Name | PAYE |\n|---|---|\n| Thandi | 3 381 |\nLet me know.",
+    )
     fake = FakeLLM([call("team_pay", answer="list"), final()], reply=reply)
 
     result = run_agent("tax numbers for everyone", fake, toolbox)
 
     assert "|" not in result.message
-    assert result.table and result.table[0]["name"] == "Thandi Nkosi"
+    assert result.table
+    assert result.table[0]["name"] == "Thandi Nkosi"
     assert "Here you go" in result.message
 
 
@@ -276,7 +309,9 @@ def test_total_paye_is_unaffected():
 
 def test_a_change_to_the_same_value_is_refused_without_an_approval_card():
     # Thandi is 30 in the demo data: "change her age to 30" must not show a 30 -> 30 card
-    client, _ = make_client([call("change_employee", action="update", name="Thandi", age=30), final("done")])
+    client, _ = make_client(
+        [call("change_employee", action="update", name="Thandi", age=30), final("done")]
+    )
     reply = chat(client, "change thandi's age to 30").json()
 
     assert reply["status"] != "needs_approval"
@@ -323,7 +358,8 @@ def test_an_approved_change_shows_in_team_and_activity():
 
     assert next(e for e in people if e["name"] == "Thandi Nkosi")["age"] == 66
     assert len(entries) == 1
-    assert entries[0]["employee"] == "Thandi Nkosi" and entries[0]["text"] == "Age 30 \u2192 66"
+    assert entries[0]["employee"] == "Thandi Nkosi"
+    assert entries[0]["text"] == "Age 30 \u2192 66"
 
 
 def test_a_rejected_change_leaves_activity_empty():

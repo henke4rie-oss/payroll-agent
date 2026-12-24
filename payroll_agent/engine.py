@@ -1,8 +1,17 @@
 import json
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
+
+# South African Standard Time: UTC+2 all year, no daylight saving. A fixed offset keeps "today"
+# correct for SA users wherever the server runs, without needing tzdata.
+SAST = timezone(timedelta(hours=2), "SAST")
+
+
+def today_sast() -> date:
+    """Today's calendar date in South Africa (timezone-aware, server-clock independent)."""
+    return datetime.now(SAST).date()
 
 
 # Round any decimal value half-up to two decimal places for cents
@@ -14,8 +23,9 @@ def round_cents(value: Decimal) -> Decimal:
 def load_tax_table(file_path: Path | None = None) -> dict[str, Any]:
     if file_path is None:
         file_path = Path(__file__).resolve().parent / "tax_tables" / "2026_27.json"
-    with open(file_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    with open(file_path, encoding="utf-8") as f:
+        table: dict[str, Any] = json.load(f)
+    return table
 
 
 # Cache the tax table data so we only read the file once
@@ -70,7 +80,9 @@ def calculate_annual_tax_before_rebates(taxable_income: Decimal) -> tuple[Decima
 
 
 # Calculate net annual PAYE after applying rebates and threshold checks
-def calculate_annual_paye(taxable_income: Decimal, age: int) -> tuple[Decimal, Decimal, bool, Decimal]:
+def calculate_annual_paye(
+    taxable_income: Decimal, age: int
+) -> tuple[Decimal, Decimal, bool, Decimal]:
     threshold = get_tax_threshold(age)
 
     # If annual taxable income is at or below the threshold, no PAYE is due
@@ -125,7 +137,9 @@ def calculate_payroll(
         raise ValueError("Age must be between 16 and 100")
 
     annual_gross = round_cents(gross_monthly * Decimal(12))
-    annual_paye, total_rebates, is_below_threshold, marginal_rate = calculate_annual_paye(annual_gross, age)
+    annual_paye, total_rebates, is_below_threshold, marginal_rate = calculate_annual_paye(
+        annual_gross, age
+    )
 
     # Monthly PAYE is annual PAYE divided by 12, rounded half-up
     monthly_paye = round_cents(annual_paye / Decimal(12))
@@ -183,7 +197,7 @@ def validate_sa_id(id_number: str) -> dict[str, Any]:
     mm = int(cleaned[2:4])
     dd = int(cleaned[4:6])
 
-    today = date.today()
+    today = today_sast()
     current_yy = today.year % 100
     century = 1900 if yy > current_yy else 2000
     birth_year = century + yy
@@ -224,7 +238,11 @@ def validate_sa_id(id_number: str) -> dict[str, Any]:
         }
 
     # Calculate current age
-    age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+    age = (
+        today.year
+        - birth_date.year
+        - ((today.month, today.day) < (birth_date.month, birth_date.day))
+    )
 
     # Gender: digits 6 to 9 (0000-4999 = Female, 5000-9999 = Male)
     gender_digits = int(cleaned[6:10])

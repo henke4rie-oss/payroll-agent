@@ -1,4 +1,7 @@
-"""Tests for the update_employee tool: changes need human approval, are validated, and are logged."""
+"""Tests for the update_employee tool.
+
+Changes need human approval, are validated, and are logged.
+"""
 
 import json
 
@@ -52,7 +55,9 @@ def test_approved_change_is_saved_and_logged(tmp_path):
 
     log = json.loads(audit.read_text())
     assert len(log) == 1
-    assert log[0]["old_value"] == 30 and log[0]["new_value"] == 66 and log[0]["field"] == "age"
+    assert log[0]["old_value"] == 30
+    assert log[0]["new_value"] == 66
+    assert log[0]["field"] == "age"
 
 
 def test_age_66_adds_the_secondary_rebate(tmp_path):
@@ -66,12 +71,14 @@ def test_age_66_adds_the_secondary_rebate(tmp_path):
 
 
 def test_approval_prompt_shows_before_and_after(tmp_path):
-    prompts = []
+    prompts: list[str] = []
     toolbox, _, _ = setup(tmp_path, approve=False, prompts=prompts)
     toolbox.functions["update_employee"]("Thandi", "age", 66)
 
-    assert "30" in prompts[0] and "66" in prompts[0]
-    assert "21,441.88" in prompts[0] and "22,255.63" in prompts[0]
+    assert "30" in prompts[0]
+    assert "66" in prompts[0]
+    assert "21,441.88" in prompts[0]
+    assert "22,255.63" in prompts[0]
 
 
 def test_only_allowed_fields_can_be_changed(tmp_path):
@@ -84,8 +91,8 @@ def test_only_allowed_fields_can_be_changed(tmp_path):
 def test_invalid_values_are_rejected(tmp_path):
     toolbox, employees, _ = setup(tmp_path)
     update = toolbox.functions["update_employee"]
-    assert "error" in update("Thandi", "age", 5)          # engine says age must be 16 to 100
-    assert "error" in update("Thandi", "age", 66.5)       # not a whole number
+    assert "error" in update("Thandi", "age", 5)  # engine says age must be 16 to 100
+    assert "error" in update("Thandi", "age", 66.5)  # not a whole number
     assert "error" in update("Thandi", "gross_monthly", -100)
     assert "error" in update("Thandi", "gross_monthly", 0)
     assert json.loads(employees.read_text()) == EMPLOYEES
@@ -99,11 +106,12 @@ def test_ambiguous_or_unknown_name_changes_nothing(tmp_path):
 
 
 def test_agent_applies_change_and_returns_new_numbers(tmp_path):
-    toolbox, employees, _ = setup(tmp_path, approve=True)
+    toolbox, _employees, _ = setup(tmp_path, approve=True)
     llm = FakeLLM([call("change_employee", action="update", name="Thandi Nkosi", age=66), final()])
     result = run_agent("Change Thandi's age to 66", llm, toolbox)
 
     assert result.status == "approved"
+    assert result.payslip is not None
     assert result.payslip.net_pay == 22255.63
 
 
@@ -112,6 +120,7 @@ def test_what_if_does_not_change_data(tmp_path):
     llm = FakeLLM([call("employee_pay", salary=25000, age=66), final()])
     result = run_agent("What would Thandi's pay be at 66?", llm, toolbox)
 
+    assert result.payslip is not None
     assert result.payslip.net_pay == 22255.63
     assert json.loads(employees.read_text()) == EMPLOYEES
     assert not audit.exists()
