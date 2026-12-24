@@ -43,6 +43,5 @@ class AgentResult(BaseModel):
     status: str
     message: str
     payslip: PayslipSummary | None = None
-    table: list[dict[str, Any]] | None = (
-        None  # everyone's figures from the tools, for a UI to show beside the reply
-    )
+    # everyone's figures from the tools, for a UI to show beside the reply
+    table: list[dict[str, Any]] | None = None

@@ -112,9 +112,8 @@ def main() -> None:
         elapsed = time.perf_counter() - request_started
         log(f"Agent [{result.status}] (request-to-reply {elapsed:.3f}s)")
         say(f"Penny: {result.message}")
-        if (
-            result.table
-        ):  # everyone's figures, printed from the tool results (not typed by the model)
+        # everyone's figures, printed from the tool results (not typed by the model)
+        if result.table:
             say(format_table(result.table))
 
 

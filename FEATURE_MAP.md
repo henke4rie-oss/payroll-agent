@@ -5,9 +5,10 @@
 <!-- Block keys: does, entry, consts (tunable values), files, flow, tests, status, gotchas. map-ignore only skips coverage; every path here, tests included, is still checked. -->
 
 **What:** LLM payroll assistant ("Penny") for SA small businesses: the model picks one of 3 tools and its arguments; deterministic `Decimal` code (SARS 2026/27 tables) makes every number; every data change needs a human yes and goes to an audit log. Terminal CLI + FastAPI web chat.
-**Stack:** Python 3.10+ (uses `X | None`), `openai` client against Groq's OpenAI-compatible API, Pydantic 2, FastAPI + uvicorn, python-dotenv, pytest. Web page = plain ES module + CSS, no build step.
+**Stack:** Python 3.10+ (uses `X | None`), `openai` client against Groq's OpenAI-compatible API, Pydantic 2, FastAPI + uvicorn, python-dotenv, pytest, ruff, mypy (strict). Web page = plain ES module + CSS, no build step; type-checked from JSDoc (TypeScript `checkJs`) and linted with ESLint + typescript-eslint (dev-only, `web/package.json`).
 **Run:** CLI `python main.py` (`--stats` or `PAYROLL_STATS=1` for timings/tokens). Web `uvicorn web.server:app --port 8000`. Both need `LLM_API_KEY` (from `.env`, template `.env.example`).
 **Test:** `python -m pytest` (fake model, no key). Live eval (real tokens): `python -m evals.run [--only id1,id2] [--save NAME]`.
+**Lint (must pass before every commit, runs in CI):** `bash scripts/check.sh` = ruff + ruff format + strict mypy (root `pyproject.toml`), then `npm run typecheck` + `npm run lint` in `web/`. Needs `.venv` with `requirements-dev.txt` and `npm ci --prefix web`. See F13.
 **State on disk:** employees `payroll_agent/employees.json` (edited in place by CLI approvals). CLI writes `audit_log.json` and `approved_payslips.json` in the current working directory (gitignored). Web sessions use a temp dir per session (prefix penny-), deleted on expiry. Eval `--save` writes evals/results/NAME.json (gitignored, made on demand).
 **Env:** `LLM_API_KEY` (required), `LLM_MODEL`, `LLM_BASE_URL`, `LLM_TIMEOUT`, `PAYROLL_STATS`, `EVAL_TPM`.
 
@@ -26,6 +27,7 @@
 | F10 | Web server: sessions, pause/replay approval | done | `web/server.py::create_app` |
 | F11 | Web page (Chat, Team, Activity) | done | `web/static/app.js` |
 | F12 | Live eval harness | done | `evals/run.py::main` |
+| F13 | Strict types and lint gate | done | `scripts/check.sh` |
 
 ## Where to change X
 | To change | Edit | Also touch |
@@ -48,11 +50,13 @@
 | Web session limits, CSP headers | `web/server.py::SESSION_TTL_SECONDS`, `web/server.py::MAX_SESSIONS`, `web/server.py::create_app` (`security_headers`) | `tests/test_web.py` |
 | Suggestion chips on the page | `web/static/app.js` (`EVERYDAY`, `SAFEGUARDS`) | README "Meet Penny" |
 | Add an eval case | `evals/cases.json` (keys: id, turns, contains, not_contains, any_of, no_money) | `evals/run.py::grade` if a new key |
+| Type/lint rules | `pyproject.toml` (ruff, mypy), `web/tsconfig.json`, `web/eslint.config.js` | `scripts/check.sh` (copied from the playbook; change it there), `.github/workflows/checks.yml` |
+| Shapes of the API JSON the page reads | `web/static/app.js` (JSDoc `@typedef` block: `Reply`, `TeamReply`, `ActivityReply`) | `web/server.py::Reply`, `web/server.py::TeamReply`, `web/server.py::ActivityReply` (keep in step) |
 
 ## F1 Tax engine
 does: monthly payroll for one person from gross + age with exact `Decimal`, ROUND_HALF_UP to cents: annualise x12, bracket tax, age rebates (65+ secondary, 75+ tertiary), age tax threshold, PAYE = annual/12, UIF capped at monthly ceiling, SDL 1% unless exempt, net = gross - PAYE - employee UIF, employer cost.
 entry: `payroll_agent/engine.py::calculate_payroll` (returns dict of Decimals + `marginal_rate`, `is_below_threshold`)
-files: `payroll_agent/engine.py` (`round_cents`, `load_tax_table`, `calculate_rebates`, `get_tax_threshold`, `calculate_annual_tax_before_rebates`, `calculate_annual_paye`, `calculate_uif`, `calculate_sdl`, `calculate_eti`, `validate_sa_id`), `payroll_agent/tax_tables/2026_27.json` (brackets, rebates, tax_thresholds, uif, sdl)
+files: `payroll_agent/engine.py` (`today_sast`, `SAST` for the ID check's "today", `round_cents`, `load_tax_table`, `calculate_rebates`, `get_tax_threshold`, `calculate_annual_tax_before_rebates`, `calculate_annual_paye`, `calculate_uif`, `calculate_sdl`, `calculate_eti`, `validate_sa_id`), `payroll_agent/tax_tables/2026_27.json` (brackets, rebates, tax_thresholds, uif, sdl)
 consts: `payroll_agent/engine.py::TAX_TABLE` (loaded once at import); age bounds 16-100 inline in `calculate_payroll`; rebate ages 65/75 inline in `calculate_rebates`
 tests: `tests/test_tools.py` (expected values hand-worked from the SARS table)
 status: `calculate_eti` is a stub returning 0. `validate_sa_id` (Luhn + birth date/gender/citizen) exists but nothing calls it.
@@ -108,7 +112,7 @@ gotchas: money always as R25,000.00; `tidy_money` rewrites the model's own amoun
 ## F8 LLM client
 does: wraps the OpenAI-compatible chat API: builds tool schemas from function signatures, converts neutral history to messages, one call per `step`, parses tool calls, sums token usage; `structure` validates the final text with no API call.
 entry: `payroll_agent/llm.py::ChatLLM` (`step`, `structure`, `_to_messages`)
-files: `payroll_agent/llm.py` (`with_retry`, `_function_schema`)
+files: `payroll_agent/llm.py` (`with_retry`, `_function_schema`, `_without_none` (so `X | None = None` params give the same schema), `ModelClient` (Protocol the agent and web server type against; `tests/fake_llm.py` fits it), `HistoryItem`)
 consts: `payroll_agent/llm.py::DEFAULT_MODEL` (openai/gpt-oss-20b), `payroll_agent/llm.py::DEFAULT_BASE_URL` (Groq), `payroll_agent/llm.py::DEFAULT_TIMEOUT_SECONDS` (60), `payroll_agent/llm.py::RETRY_CODES` (429, 5xx), `payroll_agent/llm.py::MAX_ATTEMPTS` (4)
 tests: `tests/test_llm.py`, `tests/test_retry.py`, fake model `tests/fake_llm.py`
 gotchas: only file that knows the provider. `_function_schema` supports str/int/float/bool/Literal/list[Literal] and raises TypeError on anything else. Backoff is 2**attempt seconds; quota-exhausted 429s and other 4xx are not retried; SDK retries are off (`max_retries=0`). `structure` marks a reply ending in "?" as needs_clarification. Missing key -> ValueError (web maps it to 503).
@@ -131,10 +135,10 @@ gotchas: a new chat message cancels any open approval. Approval ids compared wit
 ## F11 Web page
 does: sidebar tabs Chat / Team / Activity; chat panel docks right on wide screens (min-width 1240px) and follows across tabs; approval card with Approve/Reject; payslip box, code-built team table, "How Penny got this" trace; suggestion chips (everyday + safeguards); light/dark theme.
 entry: `web/static/index.html` (loads `web/static/app.js` as a module)
-files: `web/static/app.js` (`send`, `renderReply`, `approvalCard`, `loadTeam`, `loadActivity`, `selectTab`, `placeChat`, `renderMarkdown`), `web/static/styles.css`, `docs/penny.png` (README screenshot)
+files: `web/static/app.js` (`byId`, `HttpError`, `send`, `renderReply`, `approvalCard`, `loadTeam`, `loadActivity`, `selectTab`, `placeChat`, `renderMarkdown`), `web/static/styles.css`, `docs/penny.png` (README screenshot)
 consts: `web/static/app.js` (`EVERYDAY`, `SAFEGUARDS`, `WELCOME`); localStorage keys penny-session and penny-theme
 tests: `tests/test_web.py` (page served + headers)
-gotchas: model text is only ever inserted with textContent/text nodes, never HTML (keep it that way). Team row "Changed" badge comes from the newest Activity entry.
+gotchas: model text is only ever inserted with textContent/text nodes, never HTML (keep it that way). Team row "Changed" badge comes from the newest Activity entry. Types live in JSDoc comments (no build step); `byId` throws if an id is missing from `index.html`.
 
 ## F12 Live eval
 does: runs each case's turns against the real model on a temp copy of the data with approval always declined; grades reply text for required/forbidden strings and invented rand amounts; sums calls and tokens from the timing log line; paces under a tokens-per-minute budget.
@@ -142,6 +146,13 @@ entry: `evals/run.py::main`
 files: `evals/run.py` (`grade`, `run_case`, `wait_for_budget`), `evals/cases.json` (31 cases), `evals/baseline.json` (results before the redesign)
 consts: `evals/run.py::TOKENS_PER_MINUTE` (env `EVAL_TPM`, default 6000), `evals/run.py::TIMING` (must match the log line in `payroll_agent/agent.py::run_agent`)
 gotchas: costs real tokens; not part of pytest. If you change the `timing:` log text in `run_agent`, token counts here silently read 0. Known misses per README: take-home, earn.
+
+## F13 Strict types and lint gate
+does: one command for every type and lint check; CI and the pre-commit hook run the same script.
+entry: `scripts/check.sh` (`--fix` lets ruff/eslint fix first)
+files: `pyproject.toml` (ruff rules, strict mypy + pydantic plugin, per-file ignores), `requirements-dev.txt` (pinned ruff/mypy), `web/package.json` (`typecheck`, `lint` scripts), `web/package-lock.json`, `web/tsconfig.json` (`checkJs`, strict, noUncheckedIndexedAccess), `web/eslint.config.js` (type-aware), `.pre-commit-config.yaml` (local hook), `.github/workflows/checks.yml` (check.sh + pytest on push/PR)
+tests: run `bash scripts/check.sh`; must exit 0
+gotchas: `payroll_agent/tools.py` and `payroll_agent/agent.py` skip E501: tool docstrings and the system prompt are model input, so reflowing them changes what the model sees. Branches in `payroll_agent/tools.py` that handle values outside a `Literal` carry `# type: ignore[unreachable]` on purpose (the model can send anything). `scripts/check.sh` is copied from the playbook: change it there, not here. No typing debt list: every module is strict.
 
 ## Repo files that are not code
 `README.md` (user guide, results, design decisions, limitations), `.env.example` (env var template, no real key), `.gitignore`, `requirements.txt`, `docs/penny.png`, `scripts/check_feature_map.py` (this map's checker), `AGENTS.md` / `CLAUDE.md` (agent rules).

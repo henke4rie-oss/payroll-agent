@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: types-and-lint
+        name: strict types and lint (scripts/check.sh)
+        entry: bash scripts/check.sh
+        language: system
+        pass_filenames: false
+        always_run: true

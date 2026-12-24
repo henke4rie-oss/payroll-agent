@@ -55,9 +55,8 @@ class ToolState:
 
     last_payslip: PayslipSummary | None = None
     last_approval: str | None = None  # "approved" or "approval_declined"
-    last_rows: list[dict[str, Any]] | None = (
-        None  # everyone's figures from team_pay "list", so a UI can show them from code
-    )
+    # everyone's figures from team_pay "list", so a UI can show them from code
+    last_rows: list[dict[str, Any]] | None = None
 
     def reset(self) -> None:
         self.last_payslip = None

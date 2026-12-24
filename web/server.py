@@ -72,9 +72,8 @@ class Reply(BaseModel):
     status: str
     message: str
     payslip: PayslipSummary | None = None
-    table: list[dict[str, Any]] | None = (
-        None  # everyone's figures, straight from the tools (not typed by the model)
-    )
+    # everyone's figures, straight from the tools (not typed by the model)
+    table: list[dict[str, Any]] | None = None
     approval: ApprovalCard | None = None
     trace: list[str] = []  # what the agent did, so the page can show "How Penny got this"
 

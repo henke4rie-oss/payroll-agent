@@ -5,3 +5,6 @@ __pycache__/
 approved_payslips.json
 audit_log.json
 evals/results/
+.mypy_cache/
+.ruff_cache/
+node_modules/
