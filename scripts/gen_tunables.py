@@ -11,6 +11,7 @@ Found:
     defaults and JSX props whose name hints at a limit (maxEmployees, glitchSpeed).
   - JSON with settings/config/tax/rates/tables/plans in its path: numeric leaves.
   - .claude/**/*.md frontmatter numbers (maxTurns).
+  - CSS custom properties (--accent: #a476ff) and arithmetic consts (5 * 1024 * 1024).
 
 Per tunable:
   readers  code that uses the name, as file::function (own definition excluded)
@@ -18,7 +19,10 @@ Per tunable:
   docs     non-code files that name it (.env.example, README, yaml)
   copies   the same value written elsewhere: UI text, messages, docs. Matched by
            text, near a word from the name or in UI/doc files, so check each one.
+  via      tests and code that call a reader function (indirect users)
+  twins    other tunables with the same distinctive value (a copy in another file)
   UNREAD   no code reads the name: changing it may do nothing.
+A colour index at the end lists each hex colour used in 2+ files, with lines.
 History logs, vendor and lock files are skipped.
 
 Usage:
@@ -85,7 +89,8 @@ UPPER = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 JS_CONST = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Z][A-Z0-9_]{2,})\s*"
     r"(?::\s*[\w<>\[\]| ]+)?=\s*"
-    r"(-?\d[\d_]*(?:\.\d+)?|'[^'\n]{0,80}'|\"[^\"\n]{0,80}\"|`[^`\n$]{0,80}`|true|false)\s*;?\s*(?://.*)?$"
+    r"(\d[\d_]*(?:\s*[*+]\s*\d[\d_]*)+|-?\d[\d_]*(?:\.\d+)?|'[^'\n]{0,80}'|\"[^\"\n]{0,80}\""
+    r"|`[^`\n$]{0,80}`|true|false)\s*;?\s*(?://.*)?$"
 )
 JS_ENV = re.compile(
     r"process\.env\.([A-Z][A-Z0-9_]{2,})\s*(?:\?\?|\|\|)\s*"
@@ -120,6 +125,31 @@ ENV_FUNC = re.compile(r"(env|^_?(int|float|bool|str|num)$)", re.IGNORECASE)
 NUM_STR = re.compile(r"^-?\d+(\.\d+)?$")
 FRONT_NUM = re.compile(r"^([A-Za-z_][\w-]*):\s*(\d+(?:\.\d+)?)\s*$")
 MAX_LIST = 8
+CSS_VAR = re.compile(r"^\s*(--[A-Za-z][\w-]*)\s*:\s*([^;{}]{1,60});")
+CSS_EXT = {".css", ".scss", ".html", ".astro", ".vue", ".svelte"}
+HEX = re.compile(r"(?<![\w#])(?:#|0x)([0-9a-fA-F]{6})(?![0-9a-fA-F])")
+DEF_RX = re.compile(
+    r"^\s*(?:async\s+)?def\s+(\w+)|^\s*class\s+(\w+)|\bfunction\s+(\w+)"
+    r"|^\s*(?:export\s+)?(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\("
+)
+GENERIC_FN = {
+    "main",
+    "run",
+    "serve",
+    "make_server",
+    "create_app",
+    "setup",
+    "handler",
+    "render",
+    "start",
+    "get",
+    "post",
+    "update",
+    "load",
+    "save",
+    "init",
+    "build",
+}
 
 
 def tracked() -> list[str]:
@@ -168,6 +198,42 @@ def literal(node: ast.AST) -> object | None:
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         return None
     return value
+
+
+def arith(src: str) -> int | float | None:
+    """Value of a pure number expression like 5 * 1024 * 1024, else None."""
+    if not re.fullmatch(r"[\d_\s*+\-/().]+", src) or not re.search(r"\d", src):
+        return None
+    try:
+        tree = ast.parse(src.replace("_", ""), mode="eval")
+    except SyntaxError:
+        return None
+
+    def calc(node: ast.AST) -> int | float:
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -calc(node.operand)
+        if isinstance(node, ast.BinOp):
+            a, b = calc(node.left), calc(node.right)
+            if isinstance(node.op, ast.Add):
+                return a + b
+            if isinstance(node.op, ast.Sub):
+                return a - b
+            if isinstance(node.op, ast.Mult):
+                return a * b
+            if isinstance(node.op, ast.Pow) and abs(b) <= 12:
+                return a**b
+            if isinstance(node.op, ast.Div) and b:
+                return a / b
+            if isinstance(node.op, ast.FloorDiv) and b:
+                return a // b
+        raise ValueError(src)
+
+    try:
+        return calc(tree.body)
+    except (ValueError, ArithmeticError):
+        return None
 
 
 def show(value: object, src: str | None = None) -> tuple[str, str]:
@@ -267,6 +333,10 @@ def needles(value: object) -> list[str]:
         out = [str(value)]
         if abs(value) >= 1000:
             out += [f"{value:,}", f"{value:_}"]
+        for unit, size in (("GB", 1024**3), ("MB", 1024**2), ("KB", 1024)):
+            if value >= size and value % size == 0:
+                out += [f"{value // size} {unit}", f"{value // size}{unit}"]
+                break
         return out
     if isinstance(value, float):
         if value.is_integer():
@@ -277,6 +347,8 @@ def needles(value: object) -> list[str]:
         return out
     if isinstance(value, str):
         v = value.strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", v):
+            return [v, "0x" + v[1:]]
         if 4 <= len(v) <= 80 and not v.isspace():
             return [v]
     return []
@@ -325,8 +397,34 @@ def py_tunables(path: str, text: str) -> list[Tunable]:
                 "show": disp,
                 "type": kind,
                 "env": env,
+                "num": arith(src) if src else None,
             }
         )
+
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def owner_name(node: ast.AST) -> str | None:
+        """Name the env read is stored under: keyword, field or variable."""
+        cur: ast.AST | None = node
+        while cur is not None:
+            up = parents.get(cur)
+            if isinstance(up, ast.keyword) and up.arg and "default" not in up.arg:
+                return up.arg
+            if isinstance(up, ast.AnnAssign) and isinstance(up.target, ast.Name):
+                return up.target.id
+            if isinstance(up, ast.AnnAssign) and isinstance(up.target, ast.Attribute):
+                return up.target.attr
+            if isinstance(up, ast.Assign) and len(up.targets) == 1:
+                tgt = up.targets[0]
+                if isinstance(tgt, ast.Name):
+                    return tgt.id
+                if isinstance(tgt, ast.Attribute):
+                    return tgt.attr
+            cur = up
+        return None
 
     for node in tree.body:
         targets: list[str] = []
@@ -398,10 +496,9 @@ def py_tunables(path: str, text: str) -> list[Tunable]:
             key = literal(call.args[0])
             if isinstance(key, str) and UPPER.match(key):
                 add(key, call.args[1], call.lineno, env=key)
-                line_text = text.splitlines()[call.lineno - 1]
-                m = re.match(r"^\s*(?:self\.)?([A-Za-z_]\w*)\s*(?::[^=]+)?=", line_text)
-                if m and found and found[-1]["name"] == key and m.group(1) != key:
-                    found[-1]["alias"] = m.group(1)
+                alias = owner_name(call)
+                if alias and found and found[-1]["name"] == key and alias != key:
+                    found[-1]["alias"] = alias
     return found
 
 
@@ -413,8 +510,12 @@ def js_tunables(path: str, text: str) -> list[Tunable]:
             if not m:
                 continue
             raw = m.group(2)
-            if raw[0] in "'\"`":
-                value: object = raw[1:-1]
+            num_expr = None
+            if re.search(r"\d\s*[*+]", raw):
+                num_expr = arith(raw)
+                value: object = None
+            elif raw[0] in "'\"`":
+                value = raw[1:-1]
             elif raw in ("true", "false"):
                 value = raw == "true"
             else:
@@ -422,7 +523,7 @@ def js_tunables(path: str, text: str) -> list[Tunable]:
                 value = float(num) if "." in num else int(num)
             if not tunable_value(value):
                 continue
-            disp, kind = show(value)
+            disp, kind = show(value, raw if num_expr is not None else None)
             found.append(
                 {
                     "name": m.group(1),
@@ -432,6 +533,7 @@ def js_tunables(path: str, text: str) -> list[Tunable]:
                     "show": disp,
                     "type": kind,
                     "env": m.group(1) if env else None,
+                    "num": num_expr,
                 }
             )
     return found
@@ -540,6 +642,32 @@ def front_tunables(path: str, text: str) -> list[Tunable]:
     return found
 
 
+def css_tunables(path: str, text: str) -> list[Tunable]:
+    """CSS custom properties: --accent: #a476ff;"""
+    found = []
+    for i, line in enumerate(text.splitlines(), 1):
+        m = CSS_VAR.match(line)
+        if not m:
+            continue
+        value = m.group(2).strip()
+        if not re.search(r"[\d#]", value) or "var(" in value:
+            continue
+        found.append(
+            {
+                "name": m.group(1),
+                "path": path,
+                "line": i,
+                "value": value,
+                "show": value,
+                "type": "css",
+                "env": None,
+                "leaf": m.group(1),
+                "css": True,
+            }
+        )
+    return found
+
+
 def collect(files: list[str], texts: dict[str, str]) -> list[Tunable]:
     out = []
     for f in files:
@@ -549,6 +677,8 @@ def collect(files: list[str], texts: dict[str, str]) -> list[Tunable]:
             continue
         p = Path(f)
         text = texts[f]
+        if p.suffix in CSS_EXT:
+            out += css_tunables(f, text)
         if p.suffix == ".py":
             out += py_tunables(f, text)
         elif p.suffix in CODE_EXT:
@@ -579,6 +709,8 @@ def collect(files: list[str], texts: dict[str, str]) -> list[Tunable]:
 
 
 def word(term: str) -> re.Pattern[str]:
+    if term.startswith("--"):
+        return re.compile(r"(?<![\w-])" + re.escape(term) + r"(?![\w-])")
     numeric = bool(re.match(r"^-?[\d.,_]+%?$", term))
     left = (
         (r"(?<![\d.])" if numeric else r"(?<!\w)")
@@ -638,8 +770,14 @@ def describe(
     lines: dict[str, list[str]],
     scopes: dict[str, dict[int, str]],
     texts_joined: dict[str, str],
+    ctx: dict[str, Any],
 ) -> str:
+    owners: dict[str, set[str]] = ctx["owners"]
+    defs_count: dict[str, int] = ctx["defs"]
     short = t.get("leaf") or t["name"].rsplit(".", 1)[-1]
+    stem = Path(t["path"]).stem
+    rivals = owners.get(short, set()) - {t["path"]}
+    rival_stems = {Path(r).stem for r in rivals} - {stem}
     names = (
         {short}
         | ({t["env"]} if t.get("env") else set())
@@ -652,7 +790,8 @@ def describe(
     name_rx = [] if front else [word(n) for n in sorted(names)]
     spellings = needles(t["value"])
     if t["value"] is None:
-        spellings = expr_needles(t["show"])
+        num = t.get("num")
+        spellings = needles(num) if num is not None else expr_needles(t["show"])
     if t.get("small_ok") and not spellings and isinstance(t["value"], (int, float)):
         spellings = [str(t["value"])]
     value_rx = [word(n) for n in spellings]
@@ -662,6 +801,9 @@ def describe(
     tests: dict[str, int] = {}
     docs: dict[str, int] = {}
     copies: dict[str, int] = {}
+    copy_lines: dict[str, list[int]] = {}
+    called: set[str] = set()
+    css_def = re.compile(rf"^\s*{re.escape(short)}\s*:") if t.get("css") else None
     quick = sorted(names | set(spellings)) if not front else sorted(set(spellings))
     for f in files:
         if HISTORY.search(f):
@@ -676,7 +818,22 @@ def describe(
                 is_def.search(line) or (t["line"] == 0 and f == t["path"])
             ):
                 continue  # a sibling definition or type declaration, not a reader
+            if css_def and css_def.search(line):
+                continue  # the same property set again (a theme), not a reader
             if any(r.search(line) for r in name_rx):
+                if (
+                    rivals
+                    and f in rivals
+                    and not re.search(
+                        rf"\b{re.escape(stem)}\.{re.escape(short)}\b", line
+                    )
+                ):
+                    continue  # that file defines its own {short}
+                qual = re.findall(rf"\b(\w+)\.{re.escape(short)}\b", line)
+                if qual and all(q in rival_stems for q in qual):
+                    continue  # another module's {short}
+                if not is_test(f) and ext not in DOC_EXT:
+                    called.update(re.findall(r"\b([A-Z][a-z]\w{4,})\s*\(", line))
                 bucket = tests if is_test(f) else docs if ext in DOC_EXT else readers
                 fn = scopes.get(f, {}).get(i)
                 key = f"{f}::{fn}" if fn else f
@@ -694,8 +851,47 @@ def describe(
                     or (loose and ui_or_doc)
                     or (isinstance(t["value"], str))
                 ):
-                    bucket = tests if is_test(f) else copies
-                    bucket[f] = bucket.get(f, 0) + 1
+                    if is_test(f):
+                        tests[f] = tests.get(f, 0) + 1
+                    else:
+                        copies[f] = copies.get(f, 0) + 1
+                        copy_lines.setdefault(f, []).append(i)
+
+    via_tests: dict[str, int] = {}
+    via_code: dict[str, int] = {}
+    fns = sorted(
+        {
+            k.split("::")[1]
+            for k in readers
+            if "::" in k
+            and len(k.split("::")[1]) >= 6
+            and re.search(r"_|[a-z][A-Z]", k.split("::")[1].strip("_"))
+            and k.split("::")[1] not in GENERIC_FN
+            and defs_count.get(k.split("::")[1], 0) == 1
+        }
+        | {c for c in called if defs_count.get(c, 0) == 1 and c not in GENERIC_FN}
+    )
+    if fns:
+        fn_rx = re.compile(r"\b(" + "|".join(map(re.escape, fns)) + r")\b")
+        for f in files:
+            if HISTORY.search(f) or Path(f).suffix not in CODE_EXT:
+                continue
+            if not any(fn in texts_joined[f] for fn in fns):
+                continue
+            for i, line in enumerate(lines[f], 1):
+                m = fn_rx.search(line)
+                if not m or DEF_RX.search(line):
+                    continue
+                if is_test(f):
+                    via_tests[f] = via_tests.get(f, 0) + 1
+                    continue
+                fn = scopes.get(f, {}).get(i)
+                if fn == m.group(1):
+                    continue
+                key = f"{f}::{fn}" if fn else f
+                if key not in readers:
+                    via_code[key] = via_code.get(key, 0) + 1
+    via_tests = {k: n for k, n in via_tests.items() if k not in tests}
 
     def fmt(d: dict[str, int]) -> str:
         scoped = {k.split("::")[0] for k in d if "::" in k}
@@ -723,13 +919,78 @@ def describe(
         parts.append("tests: " + fmt(tests))
     if docs:
         parts.append("docs: " + fmt(docs))
+    if via_tests or via_code:
+        parts.append("via: " + fmt({**via_code, **via_tests}))
     if copies:
-        parts.append("copies: " + fmt(copies))
+        items = []
+        for f in sorted(copies):
+            nums = copy_lines[f]
+            shown = ",".join(f"L{n}" for n in nums[:6])
+            items.append(f"`{f}`:{shown}" + ("+" if len(nums) > 6 else ""))
+        if len(items) > MAX_LIST:
+            items = [*items[:MAX_LIST], f"+{len(items) - MAX_LIST} more"]
+        parts.append("copies: " + ", ".join(items))
+    twins = [
+        o
+        for o in ctx["twins"].get(twin_key(t), [])
+        if (o["path"], o["line"]) != (t["path"], t["line"])
+    ]
+    if twins:
+        shown_twins = [f"`{o['path']}::{o['name']}`" for o in twins[:MAX_LIST]]
+        parts.append("twins: " + ", ".join(shown_twins))
     if front:
         parts.append("read by the agent runtime from this file")
+    elif t.get("css") and not readers:
+        parts.append("UNUSED (no var() reads this property)")
     elif not readers:
         parts.append("UNREAD (no code reads this name; changing it may do nothing)")
     return " | ".join(parts)
+
+
+def twin_key(t: Tunable) -> str | None:
+    """Key for linking the same distinctive value defined in two places."""
+    value = t["value"] if t["value"] is not None else t.get("num")
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)) and distinctive(value):
+        return f"n:{float(value)!r}"
+    if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value.strip()):
+        return f"c:{value.strip().lower()}"
+    return None
+
+
+def colour_index(files: list[str], lines: dict[str, list[str]]) -> str:
+    """Each hex colour used in 2+ files, with where it is written."""
+    spots: dict[str, dict[str, list[int]]] = {}
+    for f in files:
+        ext = Path(f).suffix
+        if HISTORY.search(f) or (ext not in CODE_EXT and ext not in CSS_EXT):
+            continue
+        for i, line in enumerate(lines[f], 1):
+            for m in HEX.finditer(line):
+                spots.setdefault(m.group(1).lower(), {}).setdefault(f, []).append(i)
+    shared = [(c, d) for c, d in spots.items() if len(d) >= 2]
+    shared.sort(key=lambda cd: (-len(cd[1]), cd[0]))
+    if not shared:
+        return ""
+    out = [
+        "\n## Colours in 2+ files\n",
+        (
+            "Hex colour (as #rrggbb or 0xrrggbb) and where it is written. "
+            "A near shade is a different colour: search for both.\n"
+        ),
+    ]
+    for colour, where in shared[:40]:
+        items = [
+            f"`{f}`:" + ",".join(f"L{n}" for n in ns[:4]) + ("+" if len(ns) > 4 else "")
+            for f, ns in sorted(where.items())
+        ]
+        if len(items) > MAX_LIST:
+            items = [*items[:MAX_LIST], f"+{len(items) - MAX_LIST} more"]
+        out.append(f"- `#{colour}`: " + ", ".join(items))
+    if len(shared) > 40:
+        out.append(f"- +{len(shared) - 40} more colours")
+    return "\n".join(out) + "\n"
 
 
 def render() -> str:
@@ -737,7 +998,27 @@ def render() -> str:
     texts = {f: read(f) for f in files}
     lines = {f: texts[f].splitlines() for f in files}
     scopes = {f: py_scopes(texts[f]) for f in files if f.endswith(".py")}
-    rows = [describe(t, files, lines, scopes, texts) for t in collect(files, texts)]
+    found = collect(files, texts)
+    owners: dict[str, set[str]] = {}
+    twins: dict[str, list[Tunable]] = {}
+    for t in found:
+        owners.setdefault(t.get("leaf") or t["name"].rsplit(".", 1)[-1], set()).add(
+            t["path"]
+        )
+        key = twin_key(t)
+        if key:
+            twins.setdefault(key, []).append(t)
+    twins = {k: v for k, v in twins.items() if len({o["path"] for o in v}) > 1}
+    defs: dict[str, int] = {}
+    for f in files:
+        if Path(f).suffix in CODE_EXT and not is_test(f):
+            for line in lines[f]:
+                m = DEF_RX.search(line)
+                if m:
+                    name = next(g for g in m.groups() if g)
+                    defs[name] = defs.get(name, 0) + 1
+    ctx: dict[str, Any] = {"owners": owners, "twins": twins, "defs": defs}
+    rows = [describe(t, files, lines, scopes, texts, ctx) for t in found]
     head = (
         "# Tunables (generated)\n\n"
         "Generated by `scripts/gen_tunables.py`; do not edit by hand. "
@@ -747,9 +1028,12 @@ def render() -> str:
         "copies (same value written "
         "elsewhere: UI text, messages, docs) | UNREAD.\n"
         "readers are `file::function`; docs name it; history logs are skipped. "
-        "Value copies are matched by text, so check each one.\n\n"
+        "Value copies are matched by text, so check each one. "
+        "via = tests and code that call a reader; twins = the same value defined "
+        "elsewhere.\n\n"
     )
-    return head + ("\n".join(rows) if rows else "_No tunables found._") + "\n"
+    body = "\n".join(rows) if rows else "_No tunables found._"
+    return head + body + "\n" + colour_index(files, lines)
 
 
 def main(argv: list[str]) -> int:
