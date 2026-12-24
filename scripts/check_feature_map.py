@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MAP = ROOT / "FEATURE_MAP.md"
 SOURCE_EXT = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".css",
-              ".gd", ".sql", ".sh", ".go", ".rs", ".vue", ".svelte"}
+              ".gd", ".sql", ".sh", ".go", ".rs", ".vue", ".svelte", ".astro"}
 TICKS = re.compile(r"`([^`\n]+)`")
 PATHLIKE = re.compile(r"^[\w.@/-]+(/|\.\w{1,5})(::[\w.]+)?$")
 
